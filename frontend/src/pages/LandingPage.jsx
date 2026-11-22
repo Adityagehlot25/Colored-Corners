@@ -2,6 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
+import { useCart } from '../context/CartContext';
 import { BasketIcon, QuestionMark, TestimonialIcon } from '../components/icons';
 import { ProductCard, TestimonialCard } from '../components/common';
 
@@ -10,9 +12,13 @@ const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 // ==========================================
 // 🧩 REUSABLE COMPONENT: CATEGORY CARD
 // ==========================================
-const CategoryCard = ({ title, imageSrc }) => {
+const CategoryCard = ({ title, imageSrc, categoryParam }) => {
+  const navigate = useNavigate();
   return (
-    <div className="relative shrink-0 w-[357px] h-[357px] rounded-[12px] p-[4px] overflow-hidden group cursor-pointer">
+    <div
+      onClick={() => navigate(`/dashboard?category=${encodeURIComponent(categoryParam || title)}`)}
+      className="relative shrink-0 w-[357px] h-[357px] rounded-[12px] p-[4px] overflow-hidden group cursor-pointer"
+    >
 
       {/* 1. Category Background Image */}
       <img
@@ -46,12 +52,7 @@ const CategoryCard = ({ title, imageSrc }) => {
 
 export default function LandingPage() {
   const navigate = useNavigate();
-  const [featuredItems, setFeaturedItems] = useState([]);
-  const [loadingRail, setLoadingRail] = useState(true);
-
-  const token = localStorage.getItem('token');
-  const isLoggedIn = !!token;
-
+  const { addToCart } = useCart();
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
 
@@ -100,7 +101,7 @@ export default function LandingPage() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#FFF9EE] text-[#333] font-sans-inter selection:bg-[#5C5140] selection:text-white pb-24">
+    <div className="min-h-screen bg-[#FFF9EE] text-[#333] font-sans-inter selection:bg-[#5C5140] selection:text-white flex flex-col">
       <Navbar />
 
       {/* ========================================== */}
@@ -238,16 +239,19 @@ export default function LandingPage() {
           <CategoryCard
             title="Tableware"
             imageSrc="/TablewareThumbnail.jpg"
+            categoryParam="Tableware"
           />
 
           <CategoryCard
             title="Bags & Pouches"
             imageSrc="/BagsNPouchesThumbnail.jpg"
+            categoryParam="Bags & Pouches"
           />
 
           <CategoryCard
             title="Beddings"
             imageSrc="/BeddingsThumbnail.jpg"
+            categoryParam="Beddings"
           />
 
         </div>
@@ -456,10 +460,7 @@ export default function LandingPage() {
                     originalPrice={item.originalPrice || item.mrp}
                     /* Checks if backend sends array of images (item.imgs?.[0]) or single string (item.image) */
                     image={item.imgs?.[0] || item.image}
-                    onAddToCart={(prod) => {
-                      console.log("Live product added to cart:", prod);
-                      // Trigger your global cart state / notification here!
-                    }}
+                    onAddToCart={() => addToCart(item)}
                   />
                 </div>
               ))
@@ -526,11 +527,11 @@ export default function LandingPage() {
       </div>
 
       {/* --- THE LIVE PRODUCT RAIL --- */}
-      <div className="mt-32 max-w-[1440px] mx-auto px-6 sm:px-16 border-t border-[#5C5140]/10 pt-16">
+      <div className="mt-32 max-w-[1440px] mx-auto px-6 sm:px-16 border-t border-[#5C5140]/10 pt-16 pb-24">
         <div className="flex justify-between items-end mb-8">
           <div>
             <h2 className="text-2xl font-serif-instrument text-[#222]">Curated Cornerpieces</h2>
-            <p className="text-xs text-[#5C5140]/70 mt-1 uppercase tracking-wider font-mono">Live Postgres Database Feed</p>
+            <p className="text-xs text-[#5C5140]/70 mt-1 uppercase tracking-wider font-mono">Live from the collection</p>
           </div>
           <Link to="/dashboard" className="text-sm font-semibold text-[#5C5140] hover:underline">
             View All Catalogue →
@@ -538,14 +539,14 @@ export default function LandingPage() {
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {loadingRail ? (
+          {loadingProducts ? (
             [...Array(4)].map((_, i) => (
               <div key={i} className="h-[340px] bg-[#DBD0BC]/20 rounded-2xl animate-pulse" />
             ))
-          ) : featuredItems.length === 0 ? (
+          ) : products.length === 0 ? (
             <p className="text-[#5C5140]/60 col-span-4 text-center py-12 italic font-serif-instrument text-lg">Our artisans are currently restocking the shelves...</p>
           ) : (
-            featuredItems.map(item => (
+            products.slice(0, 4).map(item => (
               <div
                 key={item.id}
                 onClick={() => navigate(`/product/${item.id}`)}
@@ -568,6 +569,8 @@ export default function LandingPage() {
           )}
         </div>
       </div>
+
+      <Footer />
 
     </div>
   );

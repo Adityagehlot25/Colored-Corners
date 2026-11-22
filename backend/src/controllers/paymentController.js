@@ -1,7 +1,8 @@
 const crypto = require('crypto');
-const { Order, Product, OrderItem } = require('../models');
+const { Order, Product, OrderItem, User } = require('../models');
 const { createRzpOrder } = require('../services/paymentService');
 const { deductStockAtomically } = require('../services/inventoryService');
+const sendEmail = require('../utils/sendEmail');
 
 exports.initiateCheckout = async (req, res) => {
   try {
@@ -110,6 +111,21 @@ exports.verifyPayment = async (req, res) => {
       // For now, we update the status to alert the admin.
       await Order.update({ status: 'CANCELLED' }, { where: { id: orderId } });
       return res.status(409).json({ message: 'Payment secured, but items sold out during checkout. A refund will be issued.' });
+    }
+
+    // 4. Send Order Confirmation Email
+    try {
+      const user = await User.findByPk(currentUserId);
+      const paidOrder = await Order.findByPk(orderId);
+      if (user && paidOrder) {
+        await sendEmail({
+          email: user.email,
+          subject: 'Order Confirmed - Coloured Corners',
+          message: `Thank you for your purchase, ${user.firstName || 'Customer'}!\n\nYour payment of ₹${paidOrder.amount} has been successfully received.\nWe are now processing your order (ID: ${paidOrder.id}).\n\nWarm regards,\nThe Coloured Corners Team`
+        });
+      }
+    } catch (emailErr) {
+      console.error('Failed to send payment confirmation email:', emailErr);
     }
 
     res.status(200).json({ message: 'Payment verified and stock deducted successfully.' });

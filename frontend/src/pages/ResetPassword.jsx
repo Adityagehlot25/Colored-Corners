@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL;
 
@@ -88,6 +89,8 @@ export default function ResetPassword() {
           </form>
         </div>
       </section>
+
+      <Footer />
     </div>
   );
 }

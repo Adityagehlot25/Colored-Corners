@@ -122,10 +122,16 @@
     /* ➔ Dots on layer 1, solid cream strictly on layer 2! */
     background-size: 24px 24px;
   }
-/* 🎠 NATIVE INFINITE MARQUEE */
+
+  /* 🎠 NATIVE INFINITE MARQUEE */
   @keyframes marquee {
-    0% { transform: translateX(0%); }
-    100% { transform: translateX(-50%); }
+    0% {
+      transform: translateX(0%);
+    }
+
+    100% {
+      transform: translateX(-50%);
+    }
   }
 
   .animate-marquee {
@@ -165,39 +171,39 @@
   }
 
   h1 {
-    font-size: var(--text-heading-xxl-m) !important;
-    line-height: var(--text-heading-xxl-m--line-height) !important;
-    letter-spacing: var(--text-heading-xxl-m--letter-spacing) !important;
+    font-size: var(--text-heading-xxl-m);
+    line-height: var(--text-heading-xxl-m--line-height);
+    letter-spacing: var(--text-heading-xxl-m--letter-spacing);
   }
 
   h2 {
-    font-size: var(--text-heading-xl-m) !important;
-    line-height: var(--text-heading-xl-m--line-height) !important;
-    letter-spacing: var(--text-heading-xl-m--letter-spacing) !important;
+    font-size: var(--text-heading-xl-m);
+    line-height: var(--text-heading-xl-m--line-height);
+    letter-spacing: var(--text-heading-xl-m--letter-spacing);
   }
 
   h3 {
-    font-size: var(--text-heading-l-m) !important;
-    line-height: var(--text-heading-l-m--line-height) !important;
-    letter-spacing: var(--text-heading-l-m--letter-spacing) !important;
+    font-size: var(--text-heading-l-m);
+    line-height: var(--text-heading-l-m--line-height);
+    letter-spacing: var(--text-heading-l-m--letter-spacing);
   }
 
   h4 {
-    font-size: var(--text-heading-m-m) !important;
-    line-height: var(--text-heading-m-m--line-height) !important;
-    letter-spacing: var(--text-heading-m-m--letter-spacing) !important;
+    font-size: var(--text-heading-m-m);
+    line-height: var(--text-heading-m-m--line-height);
+    letter-spacing: var(--text-heading-m-m--letter-spacing);
   }
 
   h5 {
-    font-size: var(--text-body-xxl-m) !important;
-    line-height: var(--text-body-xxl-m--line-height) !important;
-    letter-spacing: var(--text-body-xxl-m--letter-spacing) !important;
+    font-size: var(--text-body-xxl-m);
+    line-height: var(--text-body-xxl-m--line-height);
+    letter-spacing: var(--text-body-xxl-m--letter-spacing);
   }
 
   h6 {
-    font-size: var(--text-body-xl-m) !important;
-    line-height: var(--text-body-xl-m--line-height) !important;
-    letter-spacing: var(--text-body-xl-m--letter-spacing) !important;
+    font-size: var(--text-body-xl-m);
+    line-height: var(--text-body-xl-m--line-height);
+    letter-spacing: var(--text-body-xl-m--letter-spacing);
   }
 
   p,
@@ -215,28 +221,28 @@
 
   p,
   li {
-    font-size: var(--text-body-m-m) !important;
-    line-height: var(--text-body-m-m--line-height) !important;
-    letter-spacing: var(--text-body-m-m--letter-spacing) !important;
+    font-size: var(--text-body-m-m);
+    line-height: var(--text-body-m-m--line-height);
+    letter-spacing: var(--text-body-m-m--letter-spacing);
   }
 
   a,
   button {
-    font-size: var(--text-button-nav-m) !important;
-    line-height: var(--text-button-nav-m--line-height) !important;
-    letter-spacing: var(--text-button-nav-m--letter-spacing) !important;
+    font-size: var(--text-button-nav-m);
+    line-height: var(--text-button-nav-m--line-height);
+    letter-spacing: var(--text-button-nav-m--letter-spacing);
   }
 
   label {
-    font-size: var(--text-label-eyebrow-m) !important;
-    line-height: var(--text-label-eyebrow-m--line-height) !important;
-    letter-spacing: var(--text-label-eyebrow-m--letter-spacing) !important;
+    font-size: var(--text-label-eyebrow-m);
+    line-height: var(--text-label-eyebrow-m--line-height);
+    letter-spacing: var(--text-label-eyebrow-m--letter-spacing);
   }
 
   small {
-    font-size: var(--text-body-s-m) !important;
-    line-height: var(--text-body-s-m--line-height) !important;
-    letter-spacing: var(--text-body-s-m--letter-spacing) !important;
+    font-size: var(--text-body-s-m);
+    line-height: var(--text-body-s-m--line-height);
+    letter-spacing: var(--text-body-s-m--letter-spacing);
   }
 
   @media (min-width: 1024px) {
@@ -247,65 +253,65 @@
     }
 
     h1 {
-      font-size: var(--text-heading-xxl-d) !important;
-      line-height: var(--text-heading-xxl-d--line-height) !important;
-      letter-spacing: var(--text-heading-xxl-d--letter-spacing) !important;
+      font-size: var(--text-heading-xxl-d);
+      line-height: var(--text-heading-xxl-d--line-height);
+      letter-spacing: var(--text-heading-xxl-d--letter-spacing);
     }
 
     h2 {
-      font-size: var(--text-heading-xl-d) !important;
-      line-height: var(--text-heading-xl-d--line-height) !important;
-      letter-spacing: var(--text-heading-xl-d--letter-spacing) !important;
+      font-size: var(--text-heading-xl-d);
+      line-height: var(--text-heading-xl-d--line-height);
+      letter-spacing: var(--text-heading-xl-d--letter-spacing);
     }
 
     h3 {
-      font-size: var(--text-heading-l-d) !important;
-      line-height: var(--text-heading-l-d--line-height) !important;
-      letter-spacing: var(--text-heading-l-d--letter-spacing) !important;
+      font-size: var(--text-heading-l-d);
+      line-height: var(--text-heading-l-d--line-height);
+      letter-spacing: var(--text-heading-l-d--letter-spacing);
     }
 
     h4 {
-      font-size: var(--text-heading-m-d) !important;
-      line-height: var(--text-heading-m-d--line-height) !important;
-      letter-spacing: var(--text-heading-m-d--letter-spacing) !important;
+      font-size: var(--text-heading-m-d);
+      line-height: var(--text-heading-m-d--line-height);
+      letter-spacing: var(--text-heading-m-d--letter-spacing);
     }
 
     h5 {
-      font-size: var(--text-body-xxl-d) !important;
-      line-height: var(--text-body-xxl-d--line-height) !important;
-      letter-spacing: var(--text-body-xxl-d--letter-spacing) !important;
+      font-size: var(--text-body-xxl-d);
+      line-height: var(--text-body-xxl-d--line-height);
+      letter-spacing: var(--text-body-xxl-d--letter-spacing);
     }
 
     h6 {
-      font-size: var(--text-body-xl-d) !important;
-      line-height: var(--text-body-xl-d--line-height) !important;
-      letter-spacing: var(--text-body-xl-d--letter-spacing) !important;
+      font-size: var(--text-body-xl-d);
+      line-height: var(--text-body-xl-d--line-height);
+      letter-spacing: var(--text-body-xl-d--letter-spacing);
     }
 
     p,
     li {
-      font-size: var(--text-body-m-d) !important;
-      line-height: var(--text-body-m-d--line-height) !important;
-      letter-spacing: var(--text-body-m-d--letter-spacing) !important;
+      font-size: var(--text-body-m-d);
+      line-height: var(--text-body-m-d--line-height);
+      letter-spacing: var(--text-body-m-d--letter-spacing);
     }
 
     a,
     button {
-      font-size: var(--text-button-nav-d) !important;
-      line-height: var(--text-button-nav-d--line-height) !important;
-      letter-spacing: var(--text-button-nav-d--letter-spacing) !important;
+      font-size: var(--text-button-nav-d);
+      line-height: var(--text-button-nav-d--line-height);
+      letter-spacing: var(--text-button-nav-d--letter-spacing);
     }
 
     label {
-      font-size: var(--text-label-eyebrow-d) !important;
-      line-height: var(--text-label-eyebrow-d--line-height) !important;
-      letter-spacing: var(--text-label-eyebrow-d--letter-spacing) !important;
+      font-size: var(--text-label-eyebrow-d);
+      line-height: var(--text-label-eyebrow-d--line-height);
+      letter-spacing: var(--text-label-eyebrow-d--letter-spacing);
     }
 
     small {
-      font-size: var(--text-body-s-d) !important;
-      line-height: var(--text-body-s-d--line-height) !important;
-      letter-spacing: var(--text-body-s-d--letter-spacing) !important;
+      font-size: var(--text-body-s-d);
+      line-height: var(--text-body-s-d--line-height);
+      letter-spacing: var(--text-body-s-d--letter-spacing);
     }
   }
 }

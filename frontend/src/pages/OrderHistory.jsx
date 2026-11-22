@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -40,7 +41,7 @@ export default function OrderHistory() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans">
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
       <Navbar />
       <div className="p-6 max-w-[1000px] mx-auto pt-12">
         <h1 className="text-3xl font-bold tracking-tight">Your Order History</h1>
@@ -119,6 +120,7 @@ export default function OrderHistory() {
           </div>
         )}
       </div>
+      <Footer />
     </div>
   );
 }

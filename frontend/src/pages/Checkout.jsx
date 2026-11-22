@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 import toast from 'react-hot-toast';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
@@ -186,22 +187,23 @@ export default function Checkout() {
   // Guard clause: Do not render the checkout form if the cart is empty
   if (cart.length === 0) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] text-white">
+      <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col">
         <Navbar />
-        <div className="text-center mt-20">
-          <h2>Your cart is empty!</h2>
-          <button onClick={() => navigate('/dashboard')} className="mt-5 text-green-600 underline">
+        <div className="flex-1 text-center mt-20 p-8">
+          <h2 className="text-2xl font-bold mb-3">Your cart is empty!</h2>
+          <button onClick={() => navigate('/dashboard')} className="mt-5 text-green-500 hover:underline cursor-pointer">
             Return to Store
           </button>
         </div>
+        <Footer />
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans">
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
       <Navbar />
-      <div className="p-10 max-w-[1100px] mx-auto mt-5 flex flex-col lg:flex-row gap-10">
+      <div className="flex-1 p-10 max-w-[1100px] w-full mx-auto mt-5 flex flex-col lg:flex-row gap-10">
         
         {/* LEFT COLUMN: Shipping Form */}
         <div className="flex-1 bg-white/5 p-8 rounded-2xl border border-[#222]">
@@ -361,6 +363,7 @@ export default function Checkout() {
         </div>
 
       </div>
+      <Footer />
     </div>
   );
 }

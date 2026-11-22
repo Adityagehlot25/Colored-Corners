@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 import { useCart } from '../context/CartContext';
 import toast from 'react-hot-toast';
 
@@ -75,9 +76,9 @@ export default function ProductDetail() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] font-sans">
+      <div className="min-h-screen bg-[#0A0A0A] font-sans flex flex-col">
         <Navbar />
-        <div className="p-10 max-w-[1000px] mx-auto">
+        <div className="flex-1 p-10 max-w-[1000px] w-full mx-auto">
           {/* Back button skeleton */}
           <div className="h-6 bg-gray-800/50 rounded w-40 mb-5 animate-pulse"></div>
 
@@ -110,10 +111,19 @@ export default function ProductDetail() {
             </div>
           </div>
         </div>
+        <Footer />
       </div>
     );
   }
-  if (!product) return <div className="text-white text-center mt-12">Product not found!</div>;
+  if (!product) return (
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
+      <Navbar />
+      <div className="flex-1 flex items-center justify-center text-center p-12">
+        <p className="text-xl text-gray-400">Product not found!</p>
+      </div>
+      <Footer />
+    </div>
+  );
 
   const renderStars = (rating, interactive = false, onRate = null) => {
     return (
@@ -133,10 +143,10 @@ export default function ProductDetail() {
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans">
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
       <Navbar />
 
-      <div className="p-10 max-w-[1000px] mx-auto">
+      <div className="flex-1 p-10 max-w-[1000px] w-full mx-auto">
         <button
           onClick={() => navigate('/dashboard')}
           className="bg-transparent text-gray-400 border-none cursor-pointer mb-5 text-base hover:text-white transition-colors flex items-center gap-2"
@@ -290,6 +300,7 @@ export default function ProductDetail() {
           </div>
         </div>
       </div>
+      <Footer />
     </div>
   );
 }

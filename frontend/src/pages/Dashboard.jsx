@@ -1,23 +1,35 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
-// Define the available categories based on your business
-const CATEGORIES = ['All', 'Apparel', 'Accessories', 'Digital', 'Home'];
+// Unified category list that matches what sellers use
+const CATEGORIES = ['All', 'Tableware', 'Bags & Pouches', 'Beddings', 'Apparel', 'Accessories'];
 
 export default function Dashboard() {
   const navigate = useNavigate();
-  
+  const [searchParams, setSearchParams] = useSearchParams();
+
   // Data States
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   
-  // Search & Filter States
+  // Search & Filter States — seed from URL query param if present
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeCategory, setActiveCategory] = useState('All');
+  const [activeCategory, setActiveCategory] = useState(searchParams.get('category') || 'All');
+
+  // Sync with URL param when user navigates
+  useEffect(() => {
+    const cat = searchParams.get('category');
+    if (cat && CATEGORIES.includes(cat)) {
+      setActiveCategory(cat);
+    } else if (!cat) {
+      setActiveCategory('All');
+    }
+  }, [searchParams]);
 
   // We use a separate state to handle the 'debounced' search so we don't spam the API
   const [debouncedQuery, setDebouncedQuery] = useState('');
@@ -54,7 +66,7 @@ export default function Dashboard() {
   }, [debouncedQuery, activeCategory]);
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans">
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
       <Navbar />
 
       <div className="p-10 max-w-[1200px] mx-auto">
@@ -82,10 +94,13 @@ export default function Dashboard() {
           {CATEGORIES.map(cat => (
             <button
               key={cat}
-              onClick={() => setActiveCategory(cat)}
-              className={`px-5 py-2 rounded-full text-sm font-bold transition-all ${
+              onClick={() => {
+                setActiveCategory(cat);
+                setSearchParams(cat === 'All' ? {} : { category: cat });
+              }}
+              className={`px-5 py-2 rounded-full text-sm font-bold transition-all cursor-pointer ${
                 activeCategory === cat 
-                  ? 'bg-green-600 text-white border border-green-500' 
+                  ? 'bg-[#5C5140] text-white border border-[#5C5140]' 
                   : 'bg-transparent text-gray-400 border border-[#333] hover:border-gray-500'
               }`}
             >
@@ -148,6 +163,7 @@ export default function Dashboard() {
           )}
         </div>
       </div>
+      <Footer />
     </div>
   );
 }

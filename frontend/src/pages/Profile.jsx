@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import Navbar from '../components/Navbar';
+import Footer from '../components/Footer';
 
 export default function Profile() {
   const navigate = useNavigate();
@@ -26,10 +27,10 @@ export default function Profile() {
   if (!user) return null;
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans">
+    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
       <Navbar />
       
-      <div className="max-w-[800px] mx-auto p-8 mt-10">
+      <div className="flex-1 max-w-[800px] w-full mx-auto p-8 mt-10">
         <h1 className="text-3xl font-bold mb-8">My Account</h1>
         
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -67,6 +68,7 @@ export default function Profile() {
 
         </div>
       </div>
+      <Footer />
     </div>
   );
 }

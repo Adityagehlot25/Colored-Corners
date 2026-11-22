@@ -15,6 +15,7 @@ import SellerDashboard from './pages/SellerDashboard';
 import AdminDashboard from './pages/AdminDashboard';
 import ProductDetail from './pages/ProductDetail';
 import { CartProvider } from './context/CartContext';
+import CartSidebar from './components/CartSidebar';
 import Checkout from './pages/Checkout';
 import OrderSuccess from './pages/OrderSuccess';
 import OrderFailed from './pages/OrderFailed';
@@ -26,6 +27,7 @@ export default function App() {
   return (
     <Router>
       <CartProvider>
+        <CartSidebar />
         {/* ✅ ADDED THIS BLOCK HERE */}
         <Toaster 
           position="bottom-right"
