@@ -1,13 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import CategoryPills from '../components/CategoryPills';
+import { ProductCard } from '../components/common/ProductCard';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
 // Unified category list that matches what sellers use
-const CATEGORIES = ['All', 'Tableware', 'Bags & Pouches', 'Beddings', 'Apparel', 'Accessories'];
+const CATEGORIES = ['Tableware', 'Bags & Pouches', 'Beddings'];
+
+const CATEGORY_ITEMS = [
+  {
+    value: 'Tableware',
+    label: 'Tableware',
+    image: '/TablewareThumbnail.jpg',
+  },
+  {
+    value: 'Bags & Pouches',
+    label: 'Bags & Pouches',
+    image: '/BagsNPouchesThumbnail.jpg',
+  },
+  {
+    value: 'Beddings',
+    label: 'Beddings',
+    image: '/BeddingsThumbnail.jpg',
+  },
+];
+
+const CATEGORY_HERO_IMAGES = {
+  All: 'https://images.unsplash.com/photo-1610701596007-11502861dcfa?auto=format&fit=crop&w=1440&q=80',
+  Tableware: 'https://images.unsplash.com/photo-1610701596007-11502861dcfa?auto=format&fit=crop&w=1440&q=80',
+  'Bags & Pouches': 'https://images.unsplash.com/photo-1590874103328-eac38a683ce7?auto=format&fit=crop&w=1440&q=80',
+  Beddings: 'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=1440&q=80',
+};
+
+const SORT_OPTIONS = [
+  { value: 'default', label: 'Default' },
+  { value: 'price-asc', label: 'Price: Low to High' },
+  { value: 'price-desc', label: 'Price: High to Low' },
+  { value: 'name-asc', label: 'Name: A to Z' },
+  { value: 'name-desc', label: 'Name: Z to A' },
+];
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -16,25 +51,25 @@ export default function Dashboard() {
   // Data States
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
-  
-  // Search & Filter States — seed from URL query param if present
-  const [searchQuery, setSearchQuery] = useState('');
-  const [activeCategory, setActiveCategory] = useState(searchParams.get('category') || 'All');
 
-  // Sync with URL param when user navigates
-  useEffect(() => {
-    const cat = searchParams.get('category');
-    if (cat && CATEGORIES.includes(cat)) {
-      setActiveCategory(cat);
-    } else if (!cat) {
-      setActiveCategory('All');
-    }
-  }, [searchParams]);
+  // Recommended Products State ("More Like These" section)
+  const [recommendedItems, setRecommendedItems] = useState([]);
+  const [recommendedLoading, setRecommendedLoading] = useState(true);
 
-  // We use a separate state to handle the 'debounced' search so we don't spam the API
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  // Sorting State & Dropdown Ref
+  const [sortBy, setSortBy] = useState('default');
+  const [isSortOpen, setIsSortOpen] = useState(false);
+  const sortDropdownRef = useRef(null);
 
-  // 1. The Debouncer: Waits 500ms after the user stops typing before setting the actual search query
+  // Derive active category directly from searchParams so state stays perfectly in sync
+  const categoryParam = searchParams.get('category');
+  const activeCategory = categoryParam && CATEGORIES.includes(categoryParam) ? categoryParam : 'All';
+
+  const initialSearch = searchParams.get('q') || '';
+  const [searchQuery] = useState(initialSearch);
+  const [debouncedQuery, setDebouncedQuery] = useState(initialSearch);
+
+  // Debouncer for search query
   useEffect(() => {
     const timer = setTimeout(() => {
       setDebouncedQuery(searchQuery);
@@ -42,127 +77,318 @@ export default function Dashboard() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
-  // 2. The Fetcher: Runs whenever the debounced query or the category changes
+  // Fetcher: runs whenever activeCategory or debouncedQuery changes
   useEffect(() => {
+    let ignore = false;
     const fetchItems = async () => {
       setLoading(true);
       try {
-        // Build the query string dynamically
-        let queryParams = `?category=${activeCategory}`;
+        let queryParams = `?category=${encodeURIComponent(activeCategory)}`;
         if (debouncedQuery) {
           queryParams += `&q=${encodeURIComponent(debouncedQuery)}`;
         }
 
         const res = await axios.get(`${backendUrl}/products${queryParams}`);
-        setItems(res.data);
+        if (!ignore) {
+          setItems(res.data);
+        }
       } catch (err) {
-        console.error('Error fetching products:', err);
+        if (!ignore) {
+          console.error('Error fetching products:', err);
+        }
       } finally {
-        setLoading(false);
+        if (!ignore) {
+          setLoading(false);
+        }
       }
     };
 
     fetchItems();
+    return () => {
+      ignore = true;
+    };
   }, [debouncedQuery, activeCategory]);
 
+  // Fetch recommended items once on mount independently of activeCategory
+  useEffect(() => {
+    let ignore = false;
+    const fetchRecommended = async () => {
+      setRecommendedLoading(true);
+      try {
+        const res = await axios.get(`${backendUrl}/products?category=All`);
+        if (!ignore && Array.isArray(res.data) && res.data.length > 0) {
+          // Shuffle once and pick 3 items so they don't reshuffle on UI interactions
+          const shuffled = [...res.data].sort(() => 0.5 - Math.random());
+          setRecommendedItems(shuffled.slice(0, 3));
+        }
+      } catch (err) {
+        if (!ignore) {
+          console.error('Error fetching recommended products:', err);
+        }
+      } finally {
+        if (!ignore) {
+          setRecommendedLoading(false);
+        }
+      }
+    };
+
+    fetchRecommended();
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  // Close dropdown on outside click or Escape key
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (sortDropdownRef.current && !sortDropdownRef.current.contains(event.target)) {
+        setIsSortOpen(false);
+      }
+    };
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setIsSortOpen(false);
+      }
+    };
+
+    if (isSortOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+      document.addEventListener('keydown', handleKeyDown);
+    }
+
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSortOpen]);
+
+  // Category selection handler with deselect support
+  const handleCategorySelect = (selected) => {
+    if (selected === activeCategory || selected === 'All') {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('category');
+        return next;
+      });
+    } else {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.set('category', selected);
+        return next;
+      });
+    }
+  };
+
+  // Immediate in-memory sorting via useMemo
+  const sortedItems = useMemo(() => {
+    if (!items || items.length === 0) return [];
+    const copy = [...items];
+
+    switch (sortBy) {
+      case 'price-asc':
+        return copy.sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+      case 'price-desc':
+        return copy.sort((a, b) => Number(b.price || 0) - Number(a.price || 0));
+      case 'name-asc':
+        return copy.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      case 'name-desc':
+        return copy.sort((a, b) => (b.name || '').localeCompare(a.name || ''));
+      case 'default':
+      default:
+        return copy;
+    }
+  }, [items, sortBy]);
+
+  const currentSortOption = SORT_OPTIONS.find((opt) => opt.value === sortBy);
+
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
+    <div className="min-h-screen bg-[#FFF9EE] text-[#222222] font-sans flex flex-col">
       <Navbar />
 
-      <div className="p-10 max-w-[1200px] mx-auto">
-        
-        {/* --- HEADER & SEARCH BAR --- */}
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-5 mb-10 mt-5">
-          <div>
-            <h1 className="text-3xl font-bold mb-2">The Marketplace</h1>
-            <p className="text-gray-400">Discover premium goods, crafted for you.</p>
-          </div>
-          
-          <div className="w-full md:w-[400px]">
-            <input 
-              type="text"
-              placeholder="Search products, SKUs, or keywords..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full p-4 bg-[#111] border border-[#333] rounded-xl text-white focus:outline-none focus:border-green-500 transition-colors"
-            />
-          </div>
+      {/* --- F1.1: HERO BANNER --- */}
+      <div className="relative w-full h-[300px] overflow-hidden flex items-center justify-center">
+        {/* Background Stock Image */}
+        <img
+          src={CATEGORY_HERO_IMAGES[activeCategory] || CATEGORY_HERO_IMAGES.All}
+          alt={activeCategory}
+          className="absolute inset-0 w-full h-full object-cover object-center"
+        />
+
+        {/* #0000004D Dark Overlay */}
+        <div className="absolute inset-0 bg-[#0000004D]" />
+
+        {/* Centered Category Title */}
+        <h1
+          className="relative z-10 text-[#FFF9EE] text-[40px] font-normal italic leading-none tracking-[-0.02em] text-center"
+          style={{ fontFamily: "'Instrument Serif', serif" }}
+        >
+          {activeCategory === 'All' ? 'All Products' : activeCategory}
+        </h1>
+      </div>
+
+      {/* Main Content Area */}
+      <main className="w-full max-w-[1440px] mx-auto px-6 sm:px-12 lg:px-16 pb-24">
+        {/* --- 1. CATEGORY PILLS SECTION (47px below Hero Banner) --- */}
+        <div className="mt-[47px] flex justify-center">
+          <CategoryPills
+            categories={CATEGORY_ITEMS}
+            selectedCategory={activeCategory}
+            onSelect={handleCategorySelect}
+            allowDeselect={true}
+            gap="gap-[10px]"
+          />
         </div>
 
-        {/* --- CATEGORY PILLS --- */}
-        <div className="flex flex-wrap gap-3 mb-10">
-          {CATEGORIES.map(cat => (
+        {/* --- 2. "SORT BY" FILTER SECTION (47px below Category Pills) --- */}
+        <div className="mt-[47px] flex items-center justify-center gap-[14px] h-[24px]">
+          {/* "Sort By" Label */}
+          <span className="font-inter font-semibold text-[20px] leading-none tracking-[-0.03em] text-[#0000008A] select-none">
+            Sort By
+          </span>
+
+          {/* Vertical Divider Vector */}
+          <div className="w-[1px] h-[20px] bg-[#0000008A]" aria-hidden="true" />
+
+          {/* Custom Dropdown Trigger Container */}
+          <div className="relative" ref={sortDropdownRef}>
             <button
-              key={cat}
-              onClick={() => {
-                setActiveCategory(cat);
-                setSearchParams(cat === 'All' ? {} : { category: cat });
-              }}
-              className={`px-5 py-2 rounded-full text-sm font-bold transition-all cursor-pointer ${
-                activeCategory === cat 
-                  ? 'bg-[#5C5140] text-white border border-[#5C5140]' 
-                  : 'bg-transparent text-gray-400 border border-[#333] hover:border-gray-500'
-              }`}
+              type="button"
+              onClick={() => setIsSortOpen((prev) => !prev)}
+              aria-expanded={isSortOpen}
+              aria-haspopup="listbox"
+              className="h-[24px] flex items-center gap-[17px] cursor-pointer bg-transparent border-none p-0 outline-none select-none group"
             >
-              {cat}
+              <span className="font-inter font-semibold text-[20px] leading-none tracking-[-0.03em] text-[#222222] group-hover:text-[#5C5140] transition-colors">
+                {currentSortOption?.label || 'Default'}
+              </span>
+
+              {/* Clean Downward Chevron Icon (matching Figma 8x5) */}
+              <svg
+                width="8"
+                height="5"
+                viewBox="0 0 8 5"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                className={`transition-transform duration-200 ${isSortOpen ? 'rotate-180' : ''}`}
+              >
+                <path
+                  d="M1 1L4 4L7 1"
+                  stroke="#222222"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
             </button>
-          ))}
+
+            {/* Custom Dropdown Popover */}
+            {isSortOpen && (
+              <div
+                role="listbox"
+                className="absolute left-1/2 -translate-x-1/2 top-full mt-3 z-50 min-w-[210px] bg-[#FFF9EE] border border-[#5C504033] rounded-[10px] shadow-lg py-2 overflow-hidden"
+              >
+                {SORT_OPTIONS.map((option) => (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={sortBy === option.value}
+                    onClick={() => {
+                      setSortBy(option.value);
+                      setIsSortOpen(false);
+                    }}
+                    className={`w-full text-left px-4 py-2.5 text-[15px] font-inter transition-colors cursor-pointer flex items-center justify-between ${
+                      sortBy === option.value
+                        ? 'bg-[#5C5140]/10 text-[#5C5140] font-semibold'
+                        : 'text-[#3A332B] hover:bg-[#DBD0BC]/40 font-normal'
+                    }`}
+                  >
+                    <span>{option.label}</span>
+                    {sortBy === option.value && (
+                      <span className="text-[#5C5140] text-sm">✓</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* --- PRODUCT GRID --- */}
-        <div className="flex flex-wrap gap-6">
+        {/* --- 3. MAIN PRODUCT GRID SECTION (F1.2) --- */}
+        <div className="mt-[47px] max-w-[1060px] w-full mx-auto">
           {loading ? (
-            // Loading Skeletons
-            [...Array(4)].map((_, index) => (
-              <div key={index} className="border border-[#333] rounded-xl p-4 w-[280px] bg-white/5 animate-pulse">
-                <div className="w-full h-[220px] bg-gray-800 rounded-lg"></div>
-                <div className="mt-4 h-5 bg-gray-800 rounded w-3/4"></div>
-                <div className="mt-2 h-5 bg-gray-800 rounded w-1/4"></div>
-              </div>
-            ))
-          ) : items.length === 0 ? (
+            // Loading Skeletons matching 3-column layout in warm palette
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center">
+              {[...Array(6)].map((_, index) => (
+                <div
+                  key={index}
+                  className="w-[300px] h-[463px] rounded-[12px] p-2 bg-[#DBD0BC]/20 animate-pulse flex flex-col gap-4"
+                >
+                  <div className="w-full h-[300px] bg-[#DBD0BC]/40 rounded-[12px]" />
+                  <div className="h-5 bg-[#DBD0BC]/40 rounded w-3/4" />
+                  <div className="h-5 bg-[#DBD0BC]/30 rounded w-1/4" />
+                  <div className="h-[51px] bg-[#DBD0BC]/40 rounded-[12px] mt-auto" />
+                </div>
+              ))}
+            </div>
+          ) : sortedItems.length === 0 ? (
             // No Results State
-            <div className="w-full text-center py-20 bg-white/5 rounded-2xl border border-[#222]">
+            <div className="w-full text-center py-20 bg-white/60 rounded-2xl border border-[#DBD0BC]">
               <span className="text-4xl mb-4 block">🔍</span>
-              <h3 className="text-xl font-bold mb-2">No products found</h3>
-              <p className="text-gray-500">We couldn't find anything matching "{searchQuery}". Try adjusting your filters.</p>
+              <h3 className="text-xl font-bold mb-2 text-[#222222]">No products found</h3>
+              <p className="text-[#5C5140]/70">We couldn't find any products in this category.</p>
             </div>
           ) : (
-            // Live Data Mapping
-            items.map((i) => (
-              <div
-                key={i.id}
-                onClick={() => navigate(`/product/${i.id}`)}
-                className={`border rounded-xl p-4 w-[280px] bg-white/5 cursor-pointer transition-all duration-300 ${
-                  i.pStock > 0 
-                    ? 'border-[#333] hover:-translate-y-1 hover:border-green-600/50' 
-                    : 'border-red-900/30 opacity-60 grayscale hover:opacity-100' // Visual cue for Out of Stock
-                }`}
-              >
-                <div className="relative">
-                  <img src={i.imgs[0]} alt={i.name} className="w-full h-[220px] object-cover rounded-lg" />
-                  
-                  {/* Out of Stock Overlay Badge */}
-                  {i.pStock === 0 && (
-                    <div className="absolute top-2 right-2 bg-red-600 text-white text-xs font-bold px-2 py-1 rounded">
-                      SOLD OUT
-                    </div>
-                  )}
-                </div>
-                
-                <h3 className="mt-4 text-lg font-semibold truncate">{i.name}</h3>
-                
-                <div className="flex justify-between items-center mt-2">
-                  <p className="text-xl font-light text-gray-200">₹{i.price}</p>
-                  {i.pStock > 0 && i.pStock <= 5 && (
-                    <span className="text-yellow-500 text-xs font-bold">Only {i.pStock} left!</span>
-                  )}
-                </div>
-              </div>
-            ))
+            // 3-column Grid (64px horizontal gap, 80px vertical gap)
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center">
+              {sortedItems.map((item) => (
+                <ProductCard
+                  key={item.id || item._id}
+                  product={item}
+                  onClick={() => navigate(`/product/${item.id || item._id}`)}
+                />
+              ))}
+            </div>
           )}
         </div>
-      </div>
+
+        {/* --- 4. "MORE LIKE THESE" SECTION (F2) --- */}
+        <section className="mt-[100px] mb-[80px]">
+          <h2
+            className="text-center text-[#222222] text-[48px] font-normal not-italic leading-none tracking-[-0.02em]"
+            style={{ fontFamily: "'Instrument Serif', serif" }}
+          >
+            More Like These
+          </h2>
+
+          <div className="mt-[64px] max-w-[1060px] w-full mx-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center">
+            {recommendedLoading ? (
+              // 3 Skeletons
+              [...Array(3)].map((_, index) => (
+                <div
+                  key={index}
+                  className="w-[300px] h-[463px] rounded-[12px] p-2 bg-[#DBD0BC]/20 animate-pulse flex flex-col gap-4"
+                >
+                  <div className="w-full h-[300px] bg-[#DBD0BC]/40 rounded-[12px]" />
+                  <div className="h-5 bg-[#DBD0BC]/40 rounded w-3/4" />
+                  <div className="h-5 bg-[#DBD0BC]/30 rounded w-1/4" />
+                  <div className="h-[51px] bg-[#DBD0BC]/40 rounded-[12px] mt-auto" />
+                </div>
+              ))
+            ) : (
+              recommendedItems.map((item) => (
+                <ProductCard
+                  key={item.id || item._id}
+                  product={item}
+                  onClick={() => navigate(`/product/${item.id || item._id}`)}
+                />
+              ))
+            )}
+          </div>
+        </section>
+      </main>
+
       <Footer />
     </div>
   );

@@ -51,10 +51,14 @@ const CategoryCard = ({ title, imageSrc, categoryParam }) => {
 };
 
 export default function LandingPage() {
-  const navigate = useNavigate();
   const { addToCart } = useCart();
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
+  const [scrollState, setScrollState] = useState({
+    isAtStart: true,
+    isAtEnd: false,
+    activeIndex: 0,
+  });
 
   useEffect(() => {
     axios.get(`${backendUrl}/products`)
@@ -73,14 +77,6 @@ export default function LandingPage() {
   // 🎨 Secondary Palette Mapping
   const secondaryColors = ['#E4ACB2', '#EABCA8', '#FAEDCD', '#CCD5AE', '#99BAB9'];
 
-  const scrollCarousel = (direction) => {
-    if (carouselRef.current) {
-      // 300px card width + 28px gap = 328px scroll jump
-      const scrollAmount = direction === 'left' ? -328 : 328;
-      carouselRef.current.scrollBy({ left: scrollAmount, behavior: 'smooth' });
-    }
-  };
-
   // 🛍️ Mock Bestseller Products
   const bestsellersMock = [
     { id: 'bs_1', name: 'Cactus Painted Coffee Mug', price: '250', originalPrice: '790', image: '/CupsStacked.jpg' },
@@ -90,6 +86,42 @@ export default function LandingPage() {
     { id: 'bs_5', name: 'Terracotta Ceramic Table Bowl', price: '450', originalPrice: '700', image: '/TablewareThumbnail.jpg' },
     { id: 'bs_6', name: 'Pastel Daisy Ceramic Mug', price: '280', originalPrice: '550', image: '/CupsStacked.jpg' },
   ];
+
+  const displayProducts = products.length > 0 ? products : bestsellersMock;
+
+  const updateScrollState = () => {
+    if (!carouselRef.current) return;
+    const { scrollLeft, scrollWidth, clientWidth } = carouselRef.current;
+    const maxScroll = scrollWidth - clientWidth;
+    const isAtStart = scrollLeft <= 4;
+    const isAtEnd = maxScroll <= 4 || scrollLeft >= maxScroll - 4;
+
+    const total = displayProducts.length;
+    const activeIndex = maxScroll > 0
+      ? Math.min(total - 1, Math.max(0, Math.round((scrollLeft / maxScroll) * (total - 1))))
+      : 0;
+
+    setScrollState({ isAtStart, isAtEnd, activeIndex });
+  };
+
+  useEffect(() => {
+    updateScrollState();
+    const handleResize = () => updateScrollState();
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [displayProducts.length]);
+
+  const scrollCarousel = (direction) => {
+    if (carouselRef.current) {
+      const container = carouselRef.current;
+      const firstChild = container.firstElementChild;
+      const step = firstChild ? firstChild.offsetWidth + 24 : 324;
+      container.scrollBy({
+        left: direction === 'left' ? -step : step,
+        behavior: 'smooth',
+      });
+    }
+  };
 
   // 💬 Mock Testimonials
   const testimonialsMock = [
@@ -382,13 +414,12 @@ export default function LandingPage() {
       {/* 🌟 FIGMA EXACT: BESTSELLERS SECTION */}
       {/* ========================================== */}
 
-      {/* Master Root Frame: pt/pb 100px */}
-      <div className="w-full pt-[100px] pb-[100px] overflow-hidden flex flex-col gap-[64px] relative">
+      <section className="max-w-[1240px] w-full mx-auto px-6 lg:px-12 py-16 flex flex-col gap-10 relative">
 
         {/* --- CORE COMPONENT 1: TEXT CONTAINER (Strictly Centered 1:1 with Figma) --- */}
-        <div className="mx-auto w-full max-w-[1312px] px-[32px] lg:px-[64px] flex flex-col items-center justify-center gap-[14px]">
+        <div className="w-full flex flex-col items-center justify-center gap-[14px] text-center">
 
-          {/* Frame 1.1: Tag Pill (Strict 1:1 match with Shop by Category) */}
+          {/* Frame 1.1: Tag Pill */}
           <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
             <BasketIcon />
             <span className="font-inter text-[14px] font-normal text-[#5C5140] leading-[16px] tracking-[-0.04em] whitespace-nowrap antialiased">
@@ -397,7 +428,7 @@ export default function LandingPage() {
           </div>
 
           {/* Frame 1.2: Headline + Subtext */}
-          <div className="flex flex-col gap-[16px] items-center text-center">
+          <div className="flex flex-col gap-[12px] items-center text-center">
             <h2 className="font-instrument text-[48px] font-normal text-[#222222] leading-none tracking-[-0.02em] m-0 p-0 antialiased">
               Customer Favourites
             </h2>
@@ -408,71 +439,118 @@ export default function LandingPage() {
 
         </div>
 
-        {/* --- CORE COMPONENT 2: CAROUSEL TRACK WITH PHYSICAL SPACERS --- */}
-        <div className="relative w-full group">
+        {/* --- CORE COMPONENT 2: CONTAINED SLIDER TRACK WITH ARROWS --- */}
+        <div className="relative w-full">
 
-          {/* Left Navigation Arrow (Sits inside the 64px gutter!) */}
+          {/* Left Navigation Arrow */}
           <button
+            type="button"
             onClick={() => scrollCarousel('left')}
+            disabled={scrollState.isAtStart}
             aria-label="Previous Products"
-            className="absolute left-2 lg:left-6 top-1/2 -translate-y-1/2 z-20 w-[48px] h-[48px] rounded-full border border-[#5C5140]/20 bg-[#FFF9EE]/90 backdrop-blur-md flex items-center justify-center text-[#5C5140] hover:bg-[#5C5140] hover:text-white transition-all active:scale-95 cursor-pointer shadow-md opacity-0 group-hover:opacity-100"
+            className="absolute -left-2 sm:-left-5 lg:-left-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
           >
-            ←
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 18l-6-6 6-6" />
+            </svg>
           </button>
 
           {/* Right Navigation Arrow */}
           <button
+            type="button"
             onClick={() => scrollCarousel('right')}
+            disabled={scrollState.isAtEnd}
             aria-label="Next Products"
-            className="absolute right-2 lg:right-6 top-1/2 -translate-y-1/2 z-20 w-[48px] h-[48px] rounded-full border border-[#5C5140]/20 bg-[#FFF9EE]/90 backdrop-blur-md flex items-center justify-center text-[#5C5140] hover:bg-[#5C5140] hover:text-white transition-all active:scale-95 cursor-pointer shadow-md opacity-0 group-hover:opacity-100"
+            className="absolute -right-2 sm:-right-5 lg:-right-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
           >
-            →
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 18l6-6-6-6" />
+            </svg>
           </button>
 
           {/* Scrollable Track */}
           <div
             ref={carouselRef}
-            className="w-full flex flex-row items-center gap-[28px] overflow-x-auto snap-x snap-mandatory scroll-smooth pb-4"
-            style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
+            onScroll={updateScrollState}
+            className="w-full flex gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory py-2 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
           >
-            {/* Physical Left Spacer */}
-            <div className="shrink-0 w-[12px] lg:w-[36px]" aria-hidden="true" />
-
-            {/* 🛑 CONDITIONAL RENDERING: Live Backend vs Loading Skeletons */}
             {loadingProducts ? (
-              /* Show 4 pulsing skeleton cards while MySQL/Postgres responds */
-              [...Array(4)].map((_, i) => (
-                <div key={i} className="shrink-0 w-[300px] h-[463px] rounded-[12px] bg-[#DBD0BC]/20 animate-pulse" />
+              [...Array(3)].map((_, i) => (
+                <div
+                  key={i}
+                  className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+                >
+                  <div className="w-[300px] h-[463px] rounded-[12px] bg-[#DBD0BC]/20 animate-pulse flex flex-col gap-4 p-2">
+                    <div className="w-full h-[300px] bg-[#DBD0BC]/40 rounded-[12px]" />
+                    <div className="h-5 bg-[#DBD0BC]/40 rounded w-3/4" />
+                    <div className="h-5 bg-[#DBD0BC]/30 rounded w-1/4" />
+                    <div className="h-[51px] bg-[#DBD0BC]/40 rounded-[12px] mt-auto" />
+                  </div>
+                </div>
               ))
-            ) : products.length === 0 ? (
-              /* Fallback message if database is currently empty */
+            ) : displayProducts.length === 0 ? (
               <div className="w-full py-12 text-center text-[#5C5140]/60 font-serif-instrument text-xl italic">
                 Our artisans are currently restocking the shelves...
               </div>
             ) : (
-              /* Map actual live backend products */
-              products.map((item) => (
-                <div key={item.id || item._id} className="snap-start shrink-0">
+              displayProducts.map((item) => (
+                <div
+                  key={item.id || item._id}
+                  className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+                >
                   <ProductCard
+                    product={item}
                     id={item.id || item._id}
                     name={item.name}
                     price={item.price}
                     originalPrice={item.originalPrice || item.mrp}
-                    /* Checks if backend sends array of images (item.imgs?.[0]) or single string (item.image) */
                     image={item.imgs?.[0] || item.image}
                     onAddToCart={() => addToCart(item)}
                   />
                 </div>
               ))
             )}
-
-            {/* Physical Right Spacer */}
-            <div className="shrink-0 w-[12px] lg:w-[36px]" aria-hidden="true" />
           </div>
 
         </div>
 
-      </div>
+        {/* --- 3. PAGINATION DOTS INDICATOR --- */}
+        {displayProducts.length > 1 && (
+          <div className="flex items-center justify-center gap-2 mt-2">
+            {displayProducts.map((_, i) => (
+              <button
+                key={i}
+                type="button"
+                onClick={() => {
+                  if (carouselRef.current) {
+                    const children = carouselRef.current.children;
+                    if (children[i]) {
+                      children[i].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
+                    }
+                  }
+                }}
+                aria-label={`Go to item ${i + 1}`}
+                className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                  scrollState.activeIndex === i
+                    ? 'w-6 bg-[#5C5140]'
+                    : 'w-2 bg-[#5C5140]/25 hover:bg-[#5C5140]/50'
+                }`}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* --- 4. "VIEW ALL PRODUCTS" CTA --- */}
+        <div className="flex justify-center mt-2">
+          <Link
+            to="/dashboard"
+            className="inline-flex items-center justify-center h-[46px] px-8 rounded-full border border-[#5C5140] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] font-inter font-medium text-[15px] transition-all duration-200 active:scale-95 shadow-xs"
+          >
+            View All Products →
+          </Link>
+        </div>
+
+      </section>
 
 
       {/* ========================================== */}
@@ -524,50 +602,6 @@ export default function LandingPage() {
 
         </div>
 
-      </div>
-
-      {/* --- THE LIVE PRODUCT RAIL --- */}
-      <div className="mt-32 max-w-[1440px] mx-auto px-6 sm:px-16 border-t border-[#5C5140]/10 pt-16 pb-24">
-        <div className="flex justify-between items-end mb-8">
-          <div>
-            <h2 className="text-2xl font-serif-instrument text-[#222]">Curated Cornerpieces</h2>
-            <p className="text-xs text-[#5C5140]/70 mt-1 uppercase tracking-wider font-mono">Live from the collection</p>
-          </div>
-          <Link to="/dashboard" className="text-sm font-semibold text-[#5C5140] hover:underline">
-            View All Catalogue →
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {loadingProducts ? (
-            [...Array(4)].map((_, i) => (
-              <div key={i} className="h-[340px] bg-[#DBD0BC]/20 rounded-2xl animate-pulse" />
-            ))
-          ) : products.length === 0 ? (
-            <p className="text-[#5C5140]/60 col-span-4 text-center py-12 italic font-serif-instrument text-lg">Our artisans are currently restocking the shelves...</p>
-          ) : (
-            products.slice(0, 4).map(item => (
-              <div
-                key={item.id}
-                onClick={() => navigate(`/product/${item.id}`)}
-                className="group bg-white/60 border border-[#5C5140]/10 hover:border-[#5C5140]/40 rounded-2xl p-4 cursor-pointer transition-all duration-300 hover:-translate-y-1 shadow-xs hover:shadow-md flex flex-col justify-between"
-              >
-                <div>
-                  <div className="aspect-square w-full overflow-hidden rounded-xl bg-[#FFF9EE] mb-4">
-                    <img
-                      src={item.imgs?.[0] || 'https://via.placeholder.com/300'}
-                      alt={item.name}
-                      className="h-full w-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                  </div>
-                  <span className="text-[10px] font-mono text-[#5C5140] font-bold uppercase tracking-widest bg-[#DBD0BC]/40 px-2 py-0.5 rounded">{item.category}</span>
-                  <h4 className="font-semibold text-base mt-2 text-[#222] truncate">{item.name}</h4>
-                </div>
-                <p className="mt-4 text-lg font-bold text-[#5C5140] font-serif-instrument">₹{item.price}</p>
-              </div>
-            ))
-          )}
-        </div>
       </div>
 
       <Footer />
