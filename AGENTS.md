@@ -27,6 +27,10 @@ Before planning or implementing any substantial change:
   - Use `CartContext` (`frontend/src/context/CartContext.jsx`) for basket state and `import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080'` for API base URLs.
 - **Scope Discipline:**
   - Do **not** modify unrelated files, refactor working modules outside your task scope, or expose `.env` secrets/tokens.
+- **Backlog Discipline (`docs/BACKLOG.md`):**
+  - Consult `docs/BACKLOG.md` when its concerns intersect with your active task.
+  - Preserve project-owner priorities: do **not** implement `Deferred` backlog items unless explicitly requested.
+  - Raise `P0` release blockers when they directly affect the active task or release readiness, without making unapproved fixes.
 
 ---
 
@@ -36,7 +40,7 @@ After any meaningful implementation, bug fix, or architectural change:
 1. Update `docs/CURRENT_STATE.md` (feature status, resolved/new issues, build/lint/test status, git state if relevant).
 2. Update `docs/ARCHITECTURE.md` if routes, models, associations, or data flows changed.
 3. Record significant architectural or technical decisions and their rationale in `docs/DECISIONS.md` (as a new `ADR-NNN` entry).
-4. Update `docs/DESIGN_GUIDELINES.md` or `docs/ROADMAP.md` if design tokens or known gaps changed.
+4. Update `docs/DESIGN_GUIDELINES.md`, `docs/ROADMAP.md`, or affected `docs/BACKLOG.md` entries if design tokens, gaps, or backlog verification statuses changed.
 
 ---
 
@@ -44,7 +48,7 @@ After any meaningful implementation, bug fix, or architectural change:
 
 Every agent completing an implementation task must report:
 1. **Changed Files:** Exact paths of all created, modified, or deleted files.
-2. **Completed Functionality:** What was implemented and how it integrates with existing code.
+2. **Completed Functionality:** What was implemented and how it integrates with existing code (referencing any resolved `CC-NNN` backlog IDs).
 3. **Verification Results:** Exact commands run (e.g., `cd frontend && npm run build`, `cd frontend && npm run lint`, API/manual checks) and their observed outcomes.
 4. **Remaining Issues:** Any known bugs, lint warnings/errors, or follow-up work.
 5. **Deviations:** Any differences from the original requirement and why they were necessary.

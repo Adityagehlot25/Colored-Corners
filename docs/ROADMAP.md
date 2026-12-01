@@ -1,6 +1,8 @@
 # Roadmap & Technical Debt — Coloured Corners
 
 > **Scope & Authority:** Items below are strictly derived from incomplete implementations, commented-out code, and technical debt verified in the repository. **No new product features have been invented.** Any prioritization or feature expansion requires project owner confirmation.
+>
+> Prioritized technical improvement opportunities, release blockers, and verification statuses are tracked in [BACKLOG.md](./BACKLOG.md).
 
 ## 1. Uncommitted Work to Finalize (Current Branch: `ui/catalogue_product`)
 
