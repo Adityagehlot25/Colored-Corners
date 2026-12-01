@@ -1,0 +1,49 @@
+# Design Guidelines — Coloured Corners
+
+> **Scope & Authority:** Verified against `frontend/src/index.css`, `frontend/index.html`, and active storefront/component files.
+
+## 1. Brand Aesthetic & Color Palette
+
+Coloured Corners uses a **Warm Boutique Cream** aesthetic:
+
+| Token / Usage | Hex / Value | Verified Location |
+| :--- | :--- | :--- |
+| **Page Background (Cream)** | `#FFF9EE` | `index.css` (`body`, `.bg-boutique-grid`), `Navbar.jsx`, `CartSidebar.jsx` |
+| **Primary Heading Text (Espresso)** | `#3A332B` | `index.css` (`h1`–`h6`), `Navbar.jsx`, `SignIn.jsx` |
+| **Primary Body / Accent (Earthy Brown)** | `#5C5140` (hover/CTA `#5F5444` / `#3A332B`) | `index.css`, `Navbar.jsx`, `CartSidebar.jsx` |
+| **Card / Button Surface (Muted Sand)** | `#DBD0BC` (hover `#cabaa3`) | `ProductCard.jsx`, `Navbar.jsx` |
+| **Subtle Border / Divider** | `#E8E1D3` / `#DBD0BC` | `CartSidebar.jsx`, `ProductCard.jsx`, `Navbar.jsx` |
+| **Image Backdrop** | `#E1E1D7` | `ProductCard.jsx` |
+| **Product Title / Price Text** | `#222222` (strikethrough `#0000008A`) | `ProductCard.jsx`, `ProductReviews.jsx` |
+| **Star Rating Active / Empty** | `#F0B550` / `#CBCBCB` | `StarRating.jsx` |
+| **Secondary Pastel Accents** | `#E4ACB2`, `#EABCA8`, `#FAEDCD`, `#CCD5AE`, `#99BAB9` | `LandingPage.jsx` (`secondaryColors`) |
+| **Toast Notifications** | `#1A1A1A` bg, `#FFFFFF` text, `#16A34A` success icon | `App.jsx` (`<Toaster />`) |
+
+---
+
+## 2. Typography (`frontend/index.html` & `frontend/src/index.css`)
+
+- **Display / Headings (`h1`–`h6`):** `"Instrument Serif", Georgia, serif` (`.font-instrument` / `--font-serif-instrument`), tight tracking `-0.04em`.
+  - Desktop (`>= 1024px`): `h1` `64px`, `h2` `48px`, `h3` `36px`, `h4` `24px`.
+  - Mobile: `h1` `40px`, `h2` `32px`, `h3` `24px`, `h4` `20px`.
+- **Body / UI (`p`, `li`, `input`, `button`):** `"Inter", system-ui, sans-serif` (`.font-inter` / `--font-sans-inter`), tracking `-0.02em`, line-height `1.6` (body) / `1.2` (nav/labels).
+  - Desktop body: `16px` (`--text-body-m-d`); Mobile body: `14px` (`--text-body-m-m`).
+- **Note:** `index.html` also loads `Inter Tight` from Google Fonts, and `ProductCard.jsx` references `Inter_Display` with `Inter` fallback.
+
+---
+
+## 3. Layout & Visual Patterns
+
+- **Container Width:** Max width `1440px` centered (`mx-auto`), horizontal padding `px-6 lg:px-16` (Navbar) or `px-[49px]` (Auth).
+- **Boutique Dot Grid:** `.bg-boutique-grid` in `index.css` renders a `24px × 24px` radial dot pattern (`rgba(92, 80, 64, 0.25)`) over `#FFF9EE` with zero extra DOM nodes. Auth pages use a `16px × 16px` masked variant.
+- **Sticky Header:** `Navbar.jsx` is `h-[80px]`, `sticky top-0 z-40`, `bg-[#FFF9EE]/95 backdrop-blur-md`.
+- **Product Card (`ProductCard.jsx`):** Fixed `300px × 463px` vertical card (`300px × 300px` `rounded-[12px]` image container + `147px` details + `51px` CTA that morphs smoothly between `Add to Cart` and `- qty +` stepper).
+- **Slide-Over Cart (`CartSidebar.jsx`):** Right-anchored `max-w-[420px]` drawer (`z-50`) with `backdrop-blur-xs` overlay, `Escape` key close, and body scroll lock.
+- **Currency Formatting:** Indian Rupees formatted via `₹{Number(price).toLocaleString('en-IN')}`.
+
+---
+
+## 4. Legacy Styling Inconsistencies (Do Not Replicate)
+
+- `frontend/src/pages/Profile.jsx` and `frontend/src/pages/AdminDashboard.jsx` still use an older dark theme (`bg-[#0A0A0A]`, inline glassmorphism styles). New work should follow the `#FFF9EE` Boutique Cream system in `index.css`.
+- `frontend/src/sharedStyles.js` is an unused legacy inline-style file and should not be imported in new components.

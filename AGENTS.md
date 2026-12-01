@@ -1,0 +1,50 @@
+# AGENTS.md — Coloured Corners Engineering Guide
+
+This repository uses a persistent knowledge base under `docs/`. All AI coding, planning, and review agents working in this repository **must** follow these instructions.
+
+---
+
+## 1. Pre-Implementation Reading
+
+Before planning or implementing any substantial change:
+1. Read `docs/PROJECT_CONTEXT.md` and `docs/CURRENT_STATE.md` to understand the domain, active branch state, and known issues.
+2. Read `docs/ARCHITECTURE.md` and `docs/DECISIONS.md` to understand backend/frontend boundaries, database models, security invariants, and prior architectural decisions.
+3. Read `docs/DESIGN_GUIDELINES.md` before creating or modifying any frontend UI.
+4. Always verify details against the actual source files you plan to touch (`backend/src/...`, `frontend/src/...`) — **never** edit the stale root `/src/` directory.
+
+---
+
+## 2. Architecture & Code Conventions
+
+- **Backend (`backend/`):**
+  - CommonJS Express 5 API on port `8080` with Sequelize ORM + PostgreSQL (`UUID` primary keys, `DECIMAL(10, 2)` for money).
+  - Follow the existing `routes/` → `controllers/` → `services/` + `models/` separation.
+  - Enforce authentication via `protect` and RBAC via `authorizeRoles(...)` from `backend/src/middlewares/authMiddleware.js`.
+  - Use Sequelize managed transactions (`sequelize.transaction()`) and `LOCK.UPDATE` for inventory/rating mutations, and preserve the `Order` status FSM in `backend/src/controllers/orderController.js`.
+- **Frontend (`frontend/`):**
+  - React 19 + Vite 8 + Tailwind CSS v4 (`@theme` in `frontend/src/index.css`).
+  - Use the Warm Boutique Cream (`#FFF9EE`, `#5C5140`, `#3A332B`, `#DBD0BC`) design system; do not replicate legacy `#0A0A0A` dark styles or `sharedStyles.js`.
+  - Use `CartContext` (`frontend/src/context/CartContext.jsx`) for basket state and `import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080'` for API base URLs.
+- **Scope Discipline:**
+  - Do **not** modify unrelated files, refactor working modules outside your task scope, or expose `.env` secrets/tokens.
+
+---
+
+## 3. Documentation Maintenance
+
+After any meaningful implementation, bug fix, or architectural change:
+1. Update `docs/CURRENT_STATE.md` (feature status, resolved/new issues, build/lint/test status, git state if relevant).
+2. Update `docs/ARCHITECTURE.md` if routes, models, associations, or data flows changed.
+3. Record significant architectural or technical decisions and their rationale in `docs/DECISIONS.md` (as a new `ADR-NNN` entry).
+4. Update `docs/DESIGN_GUIDELINES.md` or `docs/ROADMAP.md` if design tokens or known gaps changed.
+
+---
+
+## 4. Required Completion Report
+
+Every agent completing an implementation task must report:
+1. **Changed Files:** Exact paths of all created, modified, or deleted files.
+2. **Completed Functionality:** What was implemented and how it integrates with existing code.
+3. **Verification Results:** Exact commands run (e.g., `cd frontend && npm run build`, `cd frontend && npm run lint`, API/manual checks) and their observed outcomes.
+4. **Remaining Issues:** Any known bugs, lint warnings/errors, or follow-up work.
+5. **Deviations:** Any differences from the original requirement and why they were necessary.

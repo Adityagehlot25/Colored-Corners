@@ -1,0 +1,50 @@
+# Architectural Decisions — Coloured Corners
+
+> **Scope & Authority:** Records decisions observed in the codebase. Rationales explicitly documented in code comments are marked **Verified**; rationales deduced from implementation structure are marked **Inferred**.
+
+## ADR-001: PostgreSQL + Sequelize with `sync({ alter: true })`
+- **Status:** Active (`backend/server.js`, `backend/src/config/database.js`)
+- **Decision:** Use PostgreSQL with Sequelize ORM, UUID v4 primary keys across all tables, and `sequelize.sync({ alter: true })` on server boot instead of migration files.
+- **Rationale:**
+  - **Verified:** UUIDs prevent sequential ID guessing attacks (`Order.js` comment). `DECIMAL(10, 2)` is used for monetary fields to avoid JS floating-point precision errors (`Order.js` comment).
+  - **Inferred:** `sync({ alter: true })` prioritizes rapid schema iteration during early development over controlled production migrations.
+
+## ADR-002: Backend Server Port 8080
+- **Status:** Active (`backend/server.js`)
+- **Decision:** Run Express on port `8080` (`const PORT = 8080;`).
+- **Rationale:** **Verified** (`server.js` comment: *"Avoid Port 5000! Let's use 8080 instead."* — typical macOS AirPlay Receiver conflict on port 5000).
+
+## ADR-003: Minimal JWT Payload + DB Re-fetch in `protect`
+- **Status:** Active (`backend/src/utils/jwt.js`, `backend/src/middlewares/authMiddleware.js`)
+- **Decision:** Sign only `{ id, role, emailStatus }` into the JWT (7-day default expiry), and re-fetch the `User` row from PostgreSQL on every protected request.
+- **Rationale:** **Verified** (`jwt.js` / `authMiddleware.js` comments: encodes only safe internal identifiers; DB lookup enables real-time suspension checks via `isSuspended` and rejects deleted users).
+
+## ADR-004: Guest Cart Persistence & Login Merge
+- **Status:** Active (`backend/src/models/Cart.js`, `backend/src/controllers/cartController.js`, `backend/src/controllers/authController.js`, `frontend/src/context/CartContext.jsx`)
+- **Decision:** Persist guest carts in PostgreSQL keyed by a client-generated `guest_<uuid>` (`localStorage` + `x-guest-id` header) with a 7-day `expiresAt`. On local login, merge or transfer the guest cart to the authenticated user's cart.
+- **Rationale:** **Verified** (Comments in `Cart.js`, `CartItem.js`, `authController.js` — unique index on `(cartId, productId)` prevents race-condition duplicate rows). *Note: Google OAuth login (`googleCallback`) does not currently perform this guest cart merge.*
+
+## ADR-005: Anti-Deadlock Row Locking for Stock Deduction
+- **Status:** Active (`backend/src/services/inventoryService.js`)
+- **Decision:** Deduct inventory after Razorpay payment verification by sorting `OrderItem`s by `productId`, opening a managed Sequelize transaction, and acquiring `LOCK.UPDATE` (`SELECT ... FOR UPDATE`) on each `Product` row.
+- **Rationale:** **Verified** (`inventoryService.js` comments: deterministic `productId` sort order prevents circular deadlocks under concurrent checkouts; `LOCK.UPDATE` prevents overselling).
+
+## ADR-006: Constant-Time Razorpay Signature Verification
+- **Status:** Active (`backend/src/controllers/paymentController.js`)
+- **Decision:** Verify `rzpOrderId + "|" + rzpPaymentId` HMAC-SHA256 signature using `crypto.timingSafeEqual` after length check, and conditionally update `Order` only where `status: 'PENDING'`.
+- **Rationale:** **Inferred:** Prevents timing side-channel attacks and duplicate payment verification transitions.
+
+## ADR-007: Strict Order Fulfillment Finite State Machine (FSM)
+- **Status:** Active (`backend/src/controllers/orderController.js`, `backend/src/models/Order.js`)
+- **Decision:** Enforce order status transitions via a PostgreSQL `ENUM` and an explicit transition map in `updateStatus`, isolating seller queries by `product.sellerId` (bypassed for `ADMIN`).
+- **Rationale:** **Verified** (`Order.js` / `orderController.js` comments: `BR-ORD-01` strict FSM enforcement and RBAC seller isolation).
+
+## ADR-008: Dual-Casing Rating Fields on `Product` and `Review`
+- **Status:** Active (Uncommitted in `backend/src/models/Product.js`, `Review.js`, `reviewController.js`)
+- **Decision:** Store and serialize both camelCase (`averageRating`, `totalReviews`, `isVerifiedPurchase`) and snake_case (`average_rating`, `review_count`, `is_verified_purchase`) attributes.
+- **Rationale:** **Inferred:** Compatibility bridge while aligning frontend components (`ProductDetail.jsx`, `ProductReviews.jsx`) and backend models.
+
+## ADR-009: Tailwind CSS v4 `@theme` Boutique Design System
+- **Status:** Active (`frontend/src/index.css`)
+- **Decision:** Define typography scales (`Instrument Serif` + `Inter`), colors, and utility classes (`.bg-boutique-grid`, `.animate-marquee`) directly in CSS via Tailwind v4 `@theme`.
+- **Rationale:** **Inferred:** Replaces ad-hoc inline styles (`sharedStyles.js`) and earlier dark-mode pages with a cohesive warm-cream boutique aesthetic.
