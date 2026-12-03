@@ -19,8 +19,9 @@ Before planning or implementing any substantial change:
 - **Backend (`backend/`):**
   - CommonJS Express 5 API on port `8080` with Sequelize ORM + PostgreSQL (`UUID` primary keys, `DECIMAL(10, 2)` for money).
   - Follow the existing `routes/` → `controllers/` → `services/` + `models/` separation.
-  - Enforce authentication via `protect` and RBAC via `authorizeRoles(...)` from `backend/src/middlewares/authMiddleware.js`.
-  - Use Sequelize managed transactions (`sequelize.transaction()`) and `LOCK.UPDATE` for inventory/rating mutations, and preserve the `Order` status FSM in `backend/src/controllers/orderController.js`.
+  - Enforce authentication via `protect`, RBAC via `authorizeRoles(...)`, and internal seller privileges via `requireInternalSeller` from `backend/src/middlewares/authMiddleware.js`.
+  - Use explicit Sequelize transactions (`sequelize.transaction()` with `commit()`/`rollback()`) and `LOCK.UPDATE` for inventory, variant, deletion, and rating mutations, and preserve the `Order` status FSM in `backend/src/controllers/orderController.js`.
+  - Schema changes must use additive versioned migrations under `backend/src/migrations/steps/` rather than `sequelize.sync({ alter: true })` or `force: true`.
 - **Frontend (`frontend/`):**
   - React 19 + Vite 8 + Tailwind CSS v4 (`@theme` in `frontend/src/index.css`).
   - Use the Warm Boutique Cream (`#FFF9EE`, `#5C5140`, `#3A332B`, `#DBD0BC`) design system; do not replicate legacy `#0A0A0A` dark styles or `sharedStyles.js`.
@@ -47,6 +48,7 @@ Before planning or implementing any substantial change:
 9. Report newly introduced regressions separately from pre-existing issues.
 10. Never claim unexecuted verification.
 11. If preserving an existing feature conflicts with a new requirement, communicate the conflict rather than silently removing or changing that feature.
+12. All future security-sensitive and database-sensitive changes **must** include repeatable automated verification (using an isolated PostgreSQL test database for DB/constraint/transaction changes) and relevant authorization regression tests.
 
 ---
 
