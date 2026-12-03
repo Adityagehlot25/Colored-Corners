@@ -8,11 +8,12 @@ const {
 const { CLOUDINARY_ALLOWED_FORMATS } = require('../constants/mediaConstants');
 
 class ProviderStorageError extends Error {
-  constructor(status, message, { isTimeout = false, rawMessage = null } = {}) {
+  constructor(status, message, { isTimeout = false, isUncertain = false, rawMessage = null } = {}) {
     super(message);
     this.status = status;
     this.isAppError = true;
     this.isTimeout = isTimeout;
+    this.isUncertain = isUncertain;
     this.rawMessage = rawMessage || message;
   }
 }
@@ -25,21 +26,97 @@ function assertConfigured() {
   getConfiguredCloudinaryClient();
 }
 
-function withTimeout(promise, timeoutMs, timeoutMessage) {
+function withTimeout(promise, timeoutMs, timeoutMessage, { onTimeout, signal } = {}) {
   let timer = null;
-  const timeoutPromise = new Promise((_, reject) => {
+  let cleanupAbort = null;
+
+  const racePromise = new Promise((resolve, reject) => {
     timer = setTimeout(() => {
-      const err = new ProviderStorageError(504, timeoutMessage, { isTimeout: true });
-      reject(err);
+      if (typeof onTimeout === 'function') {
+        onTimeout();
+      }
+      reject(
+        new ProviderStorageError(504, timeoutMessage, {
+          isTimeout: true,
+          isUncertain: true,
+        })
+      );
     }, timeoutMs);
+
+    if (signal && typeof signal.addEventListener === 'function') {
+      const onAbort = () => {
+        if (typeof onTimeout === 'function') {
+          onTimeout();
+        }
+        reject(
+          new ProviderStorageError(499, 'Cloud storage operation was cancelled by client.', {
+            isTimeout: false,
+            isUncertain: true,
+          })
+        );
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+      cleanupAbort = () => signal.removeEventListener('abort', onAbort);
+    }
+
+    promise.then(resolve, reject);
   });
 
-  return Promise.race([promise, timeoutPromise]).finally(() => {
+  return racePromise.finally(() => {
     if (timer) clearTimeout(timer);
+    if (cleanupAbort) cleanupAbort();
   });
 }
 
-async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
+function destroyUploadStream(stream) {
+  if (!stream) return;
+  try {
+    const pipedReq = stream._readableState?.pipes;
+    if (pipedReq && typeof pipedReq.destroy === 'function') {
+      pipedReq.destroy(new Error('Upload aborted'));
+    }
+    if (typeof stream.destroy === 'function') {
+      stream.destroy();
+    }
+  } catch {
+    // Ignore teardown failures
+  }
+}
+
+function classifyProviderUploadError(err) {
+  if (err instanceof ProviderStorageError) {
+    return err;
+  }
+
+  const sanitized = sanitizeProviderError(err);
+  const httpCode = Number(err?.http_code || err?.statusCode || 0);
+  const isTimeout =
+    err?.name === 'TimeoutError' ||
+    httpCode === 499 ||
+    /timeout|etimedout|esockettimedout/i.test(sanitized);
+
+  // Confirmed non-persisted rejections before asset storage (400/401/403/404/413/415)
+  const isConfirmedPrePersistError =
+    !isTimeout && [400, 401, 403, 404, 413, 415].includes(httpCode);
+
+  return new ProviderStorageError(
+    isTimeout ? 504 : 502,
+    isTimeout
+      ? 'Image upload to cloud storage timed out.'
+      : 'Image upload failed due to a cloud storage provider error.',
+    {
+      isTimeout,
+      isUncertain: !isConfirmedPrePersistError,
+      rawMessage: sanitized,
+    }
+  );
+}
+
+async function uploadImageBuffer({ buffer, publicId, format, timeoutMs, signal } = {}) {
   const cloudinary = getConfiguredCloudinaryClient();
   const limits = getMediaLimits();
   const effectiveTimeout = timeoutMs || limits.uploadTimeoutMs;
@@ -48,8 +125,15 @@ async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
     throw new ProviderStorageError(400, 'Invalid managed Cloudinary public identifier.');
   }
 
+  if (signal?.aborted) {
+    throw new ProviderStorageError(499, 'Image upload was cancelled before transmission.', {
+      isUncertain: false,
+    });
+  }
+
+  let uploadStream = null;
   const uploadPromise = new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
+    uploadStream = cloudinary.uploader.upload_stream(
       {
         public_id: publicId,
         resource_type: 'image',
@@ -68,8 +152,8 @@ async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
       }
     );
 
-    stream.on('error', (streamErr) => reject(streamErr));
-    stream.end(buffer);
+    uploadStream.on('error', (streamErr) => reject(streamErr));
+    uploadStream.end(buffer);
   });
 
   let result;
@@ -77,24 +161,14 @@ async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
     result = await withTimeout(
       uploadPromise,
       effectiveTimeout + 1000,
-      'Image upload to cloud storage timed out.'
+      'Image upload to cloud storage timed out.',
+      {
+        onTimeout: () => destroyUploadStream(uploadStream),
+        signal,
+      }
     );
   } catch (err) {
-    if (err instanceof ProviderStorageError) {
-      throw err;
-    }
-    const sanitized = sanitizeProviderError(err);
-    const isTimeout =
-      err?.name === 'TimeoutError' ||
-      err?.http_code === 499 ||
-      /timeout/i.test(sanitized);
-    throw new ProviderStorageError(
-      isTimeout ? 504 : 502,
-      isTimeout
-        ? 'Image upload to cloud storage timed out.'
-        : 'Image upload failed due to a cloud storage provider error.',
-      { isTimeout, rawMessage: sanitized }
-    );
+    throw classifyProviderUploadError(err);
   }
 
   if (
@@ -113,7 +187,8 @@ async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
   ) {
     throw new ProviderStorageError(
       502,
-      'Cloud storage returned unexpected or incomplete asset metadata.'
+      'Cloud storage returned unexpected or incomplete asset metadata.',
+      { isUncertain: true }
     );
   }
 
@@ -127,6 +202,56 @@ async function uploadImageBuffer({ buffer, publicId, format, timeoutMs } = {}) {
     height: result.height,
     bytes: Number.isInteger(result.bytes) ? result.bytes : buffer.length,
   };
+}
+
+async function lookupImageAsset({ publicId, timeoutMs } = {}) {
+  const cloudinary = getConfiguredCloudinaryClient();
+  const limits = getMediaLimits();
+  const effectiveTimeout = timeoutMs || limits.lookupTimeoutMs;
+
+  if (!isManagedPublicId(publicId)) {
+    throw new ProviderStorageError(400, 'Refusing to inspect asset outside managed product namespace.');
+  }
+
+  try {
+    const resource = await withTimeout(
+      cloudinary.api.resource(publicId, {
+        resource_type: 'image',
+        type: 'upload',
+      }),
+      effectiveTimeout,
+      'Cloud storage asset lookup timed out.'
+    );
+
+    return {
+      exists: true,
+      asset: {
+        assetId: resource.asset_id,
+        publicId: resource.public_id,
+        secureUrl: resource.secure_url,
+        version: resource.version !== undefined && resource.version !== null ? String(resource.version) : null,
+        format: String(resource.format || '').toLowerCase(),
+        width: resource.width,
+        height: resource.height,
+        bytes: resource.bytes,
+      },
+    };
+  } catch (err) {
+    const httpCode = Number(err?.error?.http_code || err?.http_code || 0);
+    if (httpCode === 404) {
+      return { exists: false };
+    }
+    if (err instanceof ProviderStorageError) {
+      throw err;
+    }
+    const sanitized = sanitizeProviderError(err);
+    const isTimeout = /timeout|etimedout/i.test(sanitized);
+    throw new ProviderStorageError(
+      isTimeout ? 504 : 502,
+      isTimeout ? 'Cloud storage asset lookup timed out.' : 'Cloud storage asset lookup failed.',
+      { isTimeout, isUncertain: true, rawMessage: sanitized }
+    );
+  }
 }
 
 async function destroyImageAsset({ publicId, timeoutMs } = {}) {
@@ -161,18 +286,19 @@ async function destroyImageAsset({ publicId, timeoutMs } = {}) {
 
     throw new ProviderStorageError(
       502,
-      `Cloud storage deletion returned unexpected status: ${String(status || 'unknown')}.`
+      `Cloud storage deletion returned unexpected status: ${String(status || 'unknown')}.`,
+      { isUncertain: true }
     );
   } catch (err) {
     if (err instanceof ProviderStorageError) {
       throw err;
     }
     const sanitized = sanitizeProviderError(err);
-    const isTimeout = /timeout/i.test(sanitized);
+    const isTimeout = /timeout|etimedout/i.test(sanitized);
     throw new ProviderStorageError(
       isTimeout ? 504 : 502,
       isTimeout ? 'Cloud storage asset deletion timed out.' : 'Cloud storage asset deletion failed.',
-      { isTimeout, rawMessage: sanitized }
+      { isTimeout, isUncertain: true, rawMessage: sanitized }
     );
   }
 }
@@ -182,5 +308,6 @@ module.exports = {
   isConfigured,
   assertConfigured,
   uploadImageBuffer,
+  lookupImageAsset,
   destroyImageAsset,
 };

@@ -1,7 +1,10 @@
 const crypto = require('crypto');
 const { Op } = require('sequelize');
 const { sequelize, User, Product, ProductImage } = require('../models');
-const { IMAGE_STATES } = require('../constants/mediaConstants');
+const {
+  IMAGE_STATES,
+  MEDIA_QUOTA_ADVISORY_LOCK_KEY,
+} = require('../constants/mediaConstants');
 const { MAX_IMAGE_URL_LENGTH } = require('../constants/productConstants');
 const {
   buildProductImagePublicId,
@@ -10,10 +13,13 @@ const {
   sanitizeProviderError,
 } = require('../config/cloudinary');
 const { serializeProductImage } = require('../utils/mediaDelivery');
+const { createBoundedSemaphore } = require('../utils/boundedSemaphore');
 const { validateAndNormalizeProductImage } = require('./imageValidationService');
 const defaultStorageService = require('./cloudinaryStorageService');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONFIRMED_FAILURE_MARKER = '[CONFIRMED_UPLOAD_FAILURE]';
+const UNCERTAIN_UPLOAD_MARKER = '[UNCERTAIN_UPLOAD]';
 
 class MediaServiceError extends Error {
   constructor(status, message) {
@@ -23,242 +29,253 @@ class MediaServiceError extends Error {
   }
 }
 
-// Bounded in-process concurrency guard to prevent simultaneous sharp/buffer memory spikes
-let activeUploadCount = 0;
-const uploadWaitQueue = [];
+// Shared bounded admission semaphore protecting multipart buffering, sharp decode, and Cloudinary uploads.
+const uploadSemaphore = createBoundedSemaphore({
+  getMaxConcurrent: () => getMediaLimits().maxConcurrentUploads,
+  getMaxQueue: () => getMediaLimits().maxUploadQueue,
+  getQueueTimeoutMs: () => getMediaLimits().uploadQueueTimeoutMs,
+});
 
-async function withBoundedUploadConcurrency(fn) {
-  const { maxConcurrentUploads, maxUploadQueue } = getMediaLimits();
+function acquireUploadAdmission({ signal } = {}) {
+  return uploadSemaphore.acquire({ signal });
+}
 
-  if (activeUploadCount >= maxConcurrentUploads) {
-    if (uploadWaitQueue.length >= maxUploadQueue) {
-      throw new MediaServiceError(
-        429,
-        'Image upload processor is busy. Please wait a moment and try again.'
-      );
-    }
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const idx = uploadWaitQueue.findIndex((entry) => entry.resolve === resolve);
-        if (idx !== -1) uploadWaitQueue.splice(idx, 1);
-        reject(new MediaServiceError(503, 'Image upload queue timed out. Please retry.'));
-      }, 15_000);
-
-      uploadWaitQueue.push({
-        resolve: () => {
-          clearTimeout(timer);
-          resolve();
-        },
-        reject,
-      });
-    });
-  }
-
-  activeUploadCount += 1;
-  try {
-    return await fn();
-  } finally {
-    activeUploadCount = Math.max(0, activeUploadCount - 1);
-    const next = uploadWaitQueue.shift();
-    if (next) next.resolve();
-  }
+function getUploadAdmissionStats() {
+  return uploadSemaphore.getStats();
 }
 
 function isValidImageUuid(id) {
   return typeof id === 'string' && UUID_REGEX.test(id);
 }
 
-async function uploadProductImage({ sellerId, file, storageService = defaultStorageService }) {
+async function uploadProductImage({
+  sellerId,
+  file,
+  storageService = defaultStorageService,
+  signal,
+  admissionAlreadyAcquired = false,
+}) {
   // 1. Fail fast if Cloudinary configuration is absent/invalid
   storageService.assertConfigured();
 
-  // 2. Validate & normalize actual image content under bounded concurrency before DB/cloud calls
-  const normalized = await withBoundedUploadConcurrency(() =>
-    validateAndNormalizeProductImage(file)
-  );
-
-  const limits = getMediaLimits();
-  const imageId = crypto.randomUUID();
-  const publicId = buildProductImagePublicId(imageId);
-
-  // 3. Serialize seller quota checks & persist durable UPLOADING intent before network upload
-  const quotaTx = await sequelize.transaction();
+  const permit = admissionAlreadyAcquired ? null : await acquireUploadAdmission({ signal });
   try {
-    const sellerRow = await User.findByPk(sellerId, {
-      transaction: quotaTx,
-      lock: quotaTx.LOCK.UPDATE,
-    });
-    if (!sellerRow) {
-      await quotaTx.rollback();
-      throw new MediaServiceError(401, 'Authenticated user not found.');
+    if (signal?.aborted) {
+      throw new MediaServiceError(499, 'Upload request was cancelled by the client.');
     }
 
-    const unattachedCount = await ProductImage.count({
-      where: {
-        uploadedBy: sellerId,
-        state: { [Op.in]: [IMAGE_STATES.UPLOADING, IMAGE_STATES.READY] },
-      },
-      transaction: quotaTx,
-    });
+    // 2. Validate & normalize actual image content before DB reservation or cloud calls
+    const normalized = await validateAndNormalizeProductImage(file);
 
-    if (unattachedCount >= limits.maxUnattachedPerSeller) {
-      await quotaTx.rollback();
-      throw new MediaServiceError(
-        429,
-        `You have reached the limit of ${limits.maxUnattachedPerSeller} unattached images. Attach or discard existing images before uploading more.`
-      );
-    }
+    const limits = getMediaLimits();
+    const imageId = crypto.randomUUID();
+    const publicId = buildProductImagePublicId(imageId);
 
-    const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-    const [dailyRows] = await sequelize.query(
-      `SELECT COUNT(*)::int AS upload_count, COALESCE(SUM("bytes"), 0)::bigint AS total_bytes
-       FROM "public"."product_images"
-       WHERE "createdAt" >= :dayAgo;`,
-      {
-        replacements: { dayAgo },
-        transaction: quotaTx,
-      }
-    );
-
-    const dailyCount = Number(dailyRows[0]?.upload_count || 0);
-    const dailyBytes = Number(dailyRows[0]?.total_bytes || 0);
-
-    if (dailyCount >= limits.dailyUploadCountLimit) {
-      await quotaTx.rollback();
-      throw new MediaServiceError(
-        429,
-        'Daily image upload count budget reached. Please try again later.'
-      );
-    }
-
-    if (dailyBytes + normalized.bytes > limits.dailyUploadByteBudget) {
-      await quotaTx.rollback();
-      throw new MediaServiceError(
-        429,
-        'Daily image upload bandwidth/storage budget reached. Please try again later.'
-      );
-    }
-
-    await ProductImage.create(
-      {
-        id: imageId,
-        uploadedBy: sellerId,
-        productId: null,
-        sortOrder: null,
-        assetId: null,
-        publicId,
-        secureUrl: null,
-        version: null,
-        format: normalized.format,
-        width: normalized.width,
-        height: normalized.height,
-        bytes: normalized.bytes,
-        state: IMAGE_STATES.UPLOADING,
-      },
-      { transaction: quotaTx }
-    );
-
-    await quotaTx.commit();
-  } catch (err) {
-    if (!quotaTx.finished) {
-      await quotaTx.rollback();
-    }
-    throw err;
-  }
-
-  // 4. Upload normalized image buffer to Cloudinary outside PostgreSQL locks
-  let uploaded;
-  try {
-    uploaded = await storageService.uploadImageBuffer({
-      buffer: normalized.buffer,
-      publicId,
-      format: normalized.format,
-      timeoutMs: limits.uploadTimeoutMs,
-    });
-  } catch (uploadErr) {
-    // Transition UPLOADING -> DELETE_PENDING so ambiguous/timed-out uploads remain reconcilable
-    await ProductImage.update(
-      {
-        state: IMAGE_STATES.DELETE_PENDING,
-        deleteRequestedAt: new Date(),
-        lastDeleteError: sanitizeProviderError(uploadErr),
-      },
-      {
-        where: { id: imageId, state: IMAGE_STATES.UPLOADING },
-      }
-    ).catch(() => {});
-
-    if (uploadErr.isAppError) {
-      throw uploadErr;
-    }
-    throw new MediaServiceError(502, 'Image upload failed due to a cloud storage provider error.');
-  }
-
-  if (uploaded.secureUrl.length > MAX_IMAGE_URL_LENGTH) {
-    // Best-effort compensation if canonical URL exceeds Product.imgs VARCHAR(255) budget
-    await storageService.destroyImageAsset({ publicId }).catch(() => {});
-    await ProductImage.update(
-      {
-        state: IMAGE_STATES.DELETE_PENDING,
-        deleteRequestedAt: new Date(),
-        lastDeleteError: 'Canonical delivery URL exceeded maximum 255-character limit.',
-      },
-      { where: { id: imageId, state: IMAGE_STATES.UPLOADING } }
-    ).catch(() => {});
-    throw new MediaServiceError(
-      502,
-      'Generated image delivery URL exceeded the permitted URL length.'
-    );
-  }
-
-  // 5. Persist authoritative provider metadata in PostgreSQL
-  try {
-    const [affectedCount, updatedRows] = await ProductImage.update(
-      {
-        assetId: uploaded.assetId,
-        publicId: uploaded.publicId,
-        secureUrl: uploaded.secureUrl,
-        version: uploaded.version,
-        format: uploaded.format,
-        width: uploaded.width,
-        height: uploaded.height,
-        bytes: uploaded.bytes,
-        state: IMAGE_STATES.READY,
-      },
-      {
-        where: { id: imageId, state: IMAGE_STATES.UPLOADING },
-        returning: true,
-      }
-    );
-
-    if (affectedCount !== 1 || !updatedRows[0]) {
-      throw new Error('Image record state changed unexpectedly during upload finalization.');
-    }
-
-    return serializeProductImage(updatedRows[0]);
-  } catch (persistErr) {
-    // Best-effort provider rollback + durable DELETE_PENDING fallback so no orphaned asset leaks
-    let compensationFailed = false;
+    // 3. Atomically serialize application-wide and per-seller quota checks using transaction-level
+    // advisory lock FIRST, then seller User row lock, committing before any network call.
+    const quotaTx = await sequelize.transaction();
     try {
-      await storageService.destroyImageAsset({ publicId: uploaded.publicId });
-    } catch {
-      compensationFailed = true;
+      await sequelize.query('SELECT pg_advisory_xact_lock(:lockKey);', {
+        replacements: { lockKey: MEDIA_QUOTA_ADVISORY_LOCK_KEY },
+        transaction: quotaTx,
+      });
+
+      const sellerRow = await User.findByPk(sellerId, {
+        transaction: quotaTx,
+        lock: quotaTx.LOCK.UPDATE,
+      });
+      if (!sellerRow) {
+        await quotaTx.rollback();
+        throw new MediaServiceError(401, 'Authenticated user not found.');
+      }
+
+      const unattachedCount = await ProductImage.count({
+        where: {
+          uploadedBy: sellerId,
+          state: { [Op.in]: [IMAGE_STATES.UPLOADING, IMAGE_STATES.READY] },
+        },
+        transaction: quotaTx,
+      });
+
+      if (unattachedCount >= limits.maxUnattachedPerSeller) {
+        await quotaTx.rollback();
+        throw new MediaServiceError(
+          429,
+          `You have reached the limit of ${limits.maxUnattachedPerSeller} unattached images. Attach or discard existing images before uploading more.`
+        );
+      }
+
+      // Rolling 24-hour application-wide upload budget counts all persisted upload reservations
+      // (UPLOADING, READY, ATTACHED, DELETE_PENDING, DELETED) so delete-and-reupload cannot bypass quotas.
+      const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const [dailyRows] = await sequelize.query(
+        `SELECT COUNT(*)::int AS upload_count, COALESCE(SUM("bytes"), 0)::bigint AS total_bytes
+         FROM "public"."product_images"
+         WHERE "createdAt" >= :dayAgo;`,
+        {
+          replacements: { dayAgo },
+          transaction: quotaTx,
+        }
+      );
+
+      const dailyCount = Number(dailyRows[0]?.upload_count || 0);
+      const dailyBytes = Number(dailyRows[0]?.total_bytes || 0);
+
+      if (dailyCount >= limits.dailyUploadCountLimit) {
+        await quotaTx.rollback();
+        throw new MediaServiceError(
+          429,
+          'Daily application image upload count budget reached. Please try again later.'
+        );
+      }
+
+      if (dailyBytes + normalized.bytes > limits.dailyUploadByteBudget) {
+        await quotaTx.rollback();
+        throw new MediaServiceError(
+          429,
+          'Daily application image upload byte budget reached. Please try again later.'
+        );
+      }
+
+      await ProductImage.create(
+        {
+          id: imageId,
+          uploadedBy: sellerId,
+          productId: null,
+          sortOrder: null,
+          assetId: null,
+          publicId,
+          secureUrl: null,
+          version: null,
+          format: normalized.format,
+          width: normalized.width,
+          height: normalized.height,
+          bytes: normalized.bytes,
+          state: IMAGE_STATES.UPLOADING,
+        },
+        { transaction: quotaTx }
+      );
+
+      await quotaTx.commit();
+    } catch (err) {
+      if (!quotaTx.finished) {
+        await quotaTx.rollback();
+      }
+      throw err;
     }
 
-    await ProductImage.update(
-      {
-        assetId: uploaded.assetId,
-        secureUrl: uploaded.secureUrl,
-        version: uploaded.version,
-        state: compensationFailed ? IMAGE_STATES.DELETE_PENDING : IMAGE_STATES.DELETED,
-        deleteRequestedAt: new Date(),
-        deletedAt: compensationFailed ? null : new Date(),
-        lastDeleteError: compensationFailed ? sanitizeProviderError(persistErr) : null,
-      },
-      { where: { id: imageId } }
-    ).catch(() => {});
+    // 4. Upload normalized image buffer to Cloudinary outside PostgreSQL locks
+    let uploaded;
+    try {
+      uploaded = await storageService.uploadImageBuffer({
+        buffer: normalized.buffer,
+        publicId,
+        format: normalized.format,
+        timeoutMs: limits.uploadTimeoutMs,
+        signal,
+      });
+    } catch (uploadErr) {
+      const marker =
+        uploadErr?.isUncertain === false ? CONFIRMED_FAILURE_MARKER : UNCERTAIN_UPLOAD_MARKER;
+      const sanitizedMsg = `${marker} ${sanitizeProviderError(uploadErr)}`.slice(0, 500);
 
-    throw new MediaServiceError(500, 'Failed to save uploaded image metadata. Please retry.');
+      await ProductImage.update(
+        {
+          state: IMAGE_STATES.DELETE_PENDING,
+          deleteRequestedAt: new Date(),
+          lastDeleteError: sanitizedMsg,
+        },
+        {
+          where: { id: imageId, state: IMAGE_STATES.UPLOADING },
+        }
+      ).catch(() => {});
+
+      if (uploadErr.isAppError) {
+        throw uploadErr;
+      }
+      throw new MediaServiceError(502, 'Image upload failed due to a cloud storage provider error.');
+    }
+
+    if (uploaded.secureUrl.length > MAX_IMAGE_URL_LENGTH) {
+      let compensationFailed = false;
+      try {
+        await storageService.destroyImageAsset({ publicId });
+      } catch {
+        compensationFailed = true;
+      }
+
+      await ProductImage.update(
+        {
+          assetId: uploaded.assetId,
+          secureUrl: uploaded.secureUrl,
+          version: uploaded.version,
+          state: compensationFailed ? IMAGE_STATES.DELETE_PENDING : IMAGE_STATES.DELETED,
+          deleteRequestedAt: new Date(),
+          deletedAt: compensationFailed ? null : new Date(),
+          lastDeleteError: compensationFailed
+            ? 'Canonical delivery URL exceeded maximum 255-character limit.'
+            : null,
+        },
+        { where: { id: imageId, state: IMAGE_STATES.UPLOADING } }
+      ).catch(() => {});
+      throw new MediaServiceError(
+        502,
+        'Generated image delivery URL exceeded the permitted URL length.'
+      );
+    }
+
+    // 5. Persist authoritative provider metadata in PostgreSQL
+    try {
+      const [affectedCount, updatedRows] = await ProductImage.update(
+        {
+          assetId: uploaded.assetId,
+          publicId: uploaded.publicId,
+          secureUrl: uploaded.secureUrl,
+          version: uploaded.version,
+          format: uploaded.format,
+          width: uploaded.width,
+          height: uploaded.height,
+          bytes: uploaded.bytes,
+          state: IMAGE_STATES.READY,
+        },
+        {
+          where: { id: imageId, state: IMAGE_STATES.UPLOADING },
+          returning: true,
+        }
+      );
+
+      if (affectedCount !== 1 || !updatedRows[0]) {
+        throw new Error('Image record state changed unexpectedly during upload finalization.');
+      }
+
+      return serializeProductImage(updatedRows[0]);
+    } catch (persistErr) {
+      let compensationFailed = false;
+      try {
+        await storageService.destroyImageAsset({ publicId: uploaded.publicId });
+      } catch {
+        compensationFailed = true;
+      }
+
+      await ProductImage.update(
+        {
+          assetId: uploaded.assetId,
+          secureUrl: uploaded.secureUrl,
+          version: uploaded.version,
+          state: compensationFailed ? IMAGE_STATES.DELETE_PENDING : IMAGE_STATES.DELETED,
+          deleteRequestedAt: new Date(),
+          deletedAt: compensationFailed ? null : new Date(),
+          lastDeleteError: compensationFailed ? sanitizeProviderError(persistErr) : null,
+        },
+        { where: { id: imageId } }
+      ).catch(() => {});
+
+      throw new MediaServiceError(500, 'Failed to save uploaded image metadata. Please retry.');
+    }
+  } finally {
+    if (permit) {
+      permit.release();
+    }
   }
 }
 
@@ -313,14 +330,38 @@ async function hasProtectedReferences(imageRecord, { transaction } = {}) {
   return false;
 }
 
-async function safelyDeletePendingImages(imageIds, { storageService = defaultStorageService } = {}) {
+function isConfirmedPrePersistFailure(row) {
+  return (
+    typeof row.lastDeleteError === 'string' &&
+    row.lastDeleteError.startsWith(CONFIRMED_FAILURE_MARKER)
+  );
+}
+
+async function safelyDeletePendingImages(
+  imageIds,
+  { storageService = defaultStorageService, uncertainReconcileGraceMinutes } = {}
+) {
   if (!Array.isArray(imageIds) || imageIds.length === 0) {
-    return { deleted: 0, alreadyMissing: 0, skippedReferenced: 0, failed: 0 };
+    return {
+      deleted: 0,
+      alreadyMissing: 0,
+      pendingReconcile: 0,
+      skippedReferenced: 0,
+      failed: 0,
+    };
   }
+
+  const limits = getMediaLimits();
+  const graceMinutes =
+    uncertainReconcileGraceMinutes !== undefined
+      ? Number(uncertainReconcileGraceMinutes)
+      : limits.uncertainReconcileGraceMinutes;
+  const graceMs = Math.max(0, graceMinutes) * 60 * 1000;
 
   const summary = {
     deleted: 0,
     alreadyMissing: 0,
+    pendingReconcile: 0,
     skippedReferenced: 0,
     failed: 0,
   };
@@ -358,7 +399,13 @@ async function safelyDeletePendingImages(imageIds, { storageService = defaultSto
         continue;
       }
 
-      candidate = { id: row.id, publicId: row.publicId };
+      candidate = {
+        id: row.id,
+        publicId: row.publicId,
+        assetId: row.assetId,
+        createdAt: row.createdAt,
+        confirmedFailure: isConfirmedPrePersistFailure(row),
+      };
       await checkTx.commit();
     } catch {
       if (!checkTx.finished) await checkTx.rollback();
@@ -372,28 +419,43 @@ async function safelyDeletePendingImages(imageIds, { storageService = defaultSto
         publicId: candidate.publicId,
       });
 
+      // For uncertain uploads (assetId === null and not a confirmed pre-persist failure),
+      // an early "not found" response does NOT prove a delayed upload won't complete shortly.
+      const isUncertainRecord = !candidate.assetId && !candidate.confirmedFailure;
+      const ageMs = Date.now() - new Date(candidate.createdAt).getTime();
+      const shouldDeferNotFound =
+        destroyRes.notFound && isUncertainRecord && ageMs < graceMs;
+
       const finalizeTx = await sequelize.transaction();
       try {
         const row = await ProductImage.findByPk(candidate.id, {
           transaction: finalizeTx,
           lock: finalizeTx.LOCK.UPDATE,
         });
+
         if (row && row.state === IMAGE_STATES.DELETE_PENDING && row.productId === null) {
-          row.state = IMAGE_STATES.DELETED;
-          row.deletedAt = new Date();
-          row.lastDeleteError = null;
-          await row.save({ transaction: finalizeTx });
+          if (shouldDeferNotFound) {
+            row.deleteAttempts += 1;
+            row.lastDeleteError =
+              '[UNCERTAIN_UPLOAD_PENDING_RECONCILE] Provider returned not found within reconciliation window.';
+            await row.save({ transaction: finalizeTx });
+            summary.pendingReconcile += 1;
+          } else {
+            row.state = IMAGE_STATES.DELETED;
+            row.deletedAt = new Date();
+            row.lastDeleteError = null;
+            await row.save({ transaction: finalizeTx });
+            if (destroyRes.notFound) {
+              summary.alreadyMissing += 1;
+            } else {
+              summary.deleted += 1;
+            }
+          }
         }
         await finalizeTx.commit();
       } catch (err) {
         if (!finalizeTx.finished) await finalizeTx.rollback();
         throw err;
-      }
-
-      if (destroyRes.notFound) {
-        summary.alreadyMissing += 1;
-      } else {
-        summary.deleted += 1;
       }
     } catch (err) {
       summary.failed += 1;
@@ -487,6 +549,7 @@ async function runMediaCleanup({
   limit = 50,
   ttlHours,
   uploadingTtlMinutes,
+  uncertainReconcileGraceMinutes,
   storageService = defaultStorageService,
 } = {}) {
   const limits = getMediaLimits();
@@ -528,6 +591,7 @@ async function runMediaCleanup({
     eligible: scopedCandidates.length,
     deleted: 0,
     alreadyMissing: 0,
+    pendingReconcile: 0,
     skippedReferenced: 0,
     failed: 0,
     candidates: scopedCandidates.map((row) => ({
@@ -591,9 +655,13 @@ async function runMediaCleanup({
     }
   }
 
-  const deleteResult = await safelyDeletePendingImages(readyToDeleteIds, { storageService });
+  const deleteResult = await safelyDeletePendingImages(readyToDeleteIds, {
+    storageService,
+    uncertainReconcileGraceMinutes,
+  });
   summary.deleted += deleteResult.deleted;
   summary.alreadyMissing += deleteResult.alreadyMissing;
+  summary.pendingReconcile += deleteResult.pendingReconcile;
   summary.skippedReferenced += deleteResult.skippedReferenced;
   summary.failed += deleteResult.failed;
 
@@ -603,6 +671,8 @@ async function runMediaCleanup({
 module.exports = {
   MediaServiceError,
   isValidImageUuid,
+  acquireUploadAdmission,
+  getUploadAdmissionStats,
   uploadProductImage,
   getSellerProductImage,
   discardUnattachedImage,

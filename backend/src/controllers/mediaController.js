@@ -5,9 +5,13 @@ exports.uploadProductImage = async (req, res) => {
     const result = await mediaService.uploadProductImage({
       sellerId: req.user.id,
       file: req.file,
+      signal: req._uploadAbortController?.signal,
+      admissionAlreadyAcquired: Boolean(req._uploadAdmissionAcquired),
     });
+    if (res.headersSent || res.writableEnded) return;
     return res.status(201).json(result);
   } catch (error) {
+    if (res.headersSent || res.writableEnded) return;
     if (error.isAppError) {
       return res.status(error.status).json({ message: error.message });
     }

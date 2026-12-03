@@ -121,6 +121,13 @@ require.cache[storageServicePath] = {
       storageMockState.assets.set(params.publicId, asset);
       return asset;
     },
+    lookupImageAsset: async (params) => {
+      if (storageMockState.overrides.lookupImageAsset) {
+        return await storageMockState.overrides.lookupImageAsset(params, storageMockState);
+      }
+      const asset = storageMockState.assets.get(params.publicId);
+      return asset ? { exists: true, asset } : { exists: false };
+    },
     destroyImageAsset: async (params) => {
       storageMockState.destroyCalls.push({ publicId: params.publicId });
       if (storageMockState.overrides.destroyImageAsset) {

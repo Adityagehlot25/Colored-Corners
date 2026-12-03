@@ -6,14 +6,17 @@ const {
   MAX_RETAINED_EDGE_PX,
   ABANDONED_IMAGE_TTL_HOURS,
   STALE_UPLOADING_TTL_MINUTES,
+  UNCERTAIN_RECONCILE_GRACE_MINUTES,
   MAX_DELETE_ATTEMPTS,
   MAX_UNATTACHED_IMAGES_PER_SELLER,
   DAILY_UPLOAD_COUNT_LIMIT,
   DAILY_UPLOAD_BYTE_BUDGET,
   MAX_CONCURRENT_UPLOADS,
   MAX_UPLOAD_QUEUE,
+  UPLOAD_QUEUE_TIMEOUT_MS,
   CLOUDINARY_UPLOAD_TIMEOUT_MS,
   CLOUDINARY_DESTROY_TIMEOUT_MS,
+  CLOUDINARY_LOOKUP_TIMEOUT_MS,
 } = require('../constants/mediaConstants');
 
 function parsePositiveIntEnv(envName, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
@@ -22,7 +25,7 @@ function parsePositiveIntEnv(envName, fallback, { min = 1, max = Number.MAX_SAFE
     return fallback;
   }
   const parsed = Number(raw);
-  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
     return fallback;
   }
   return parsed;
@@ -142,19 +145,19 @@ function getMediaLimits() {
   return {
     maxUploadBytes: parsePositiveIntEnv('MEDIA_MAX_UPLOAD_BYTES', MAX_UPLOAD_FILE_BYTES, {
       min: 1024,
-      max: 20 * 1024 * 1024,
+      max: 10 * 1024 * 1024,
     }),
     maxDecodedPixels: parsePositiveIntEnv('MEDIA_MAX_DECODED_PIXELS', MAX_DECODED_PIXELS, {
       min: 10_000,
-      max: 50_000_000,
+      max: 32_000_000,
     }),
     maxInputEdgePx: parsePositiveIntEnv('MEDIA_MAX_INPUT_EDGE', MAX_INPUT_EDGE_PX, {
       min: 100,
-      max: 20_000,
+      max: 12_000,
     }),
     maxRetainedEdgePx: parsePositiveIntEnv('MEDIA_MAX_RETAINED_EDGE', MAX_RETAINED_EDGE_PX, {
       min: 200,
-      max: 4000,
+      max: 2400,
     }),
     abandonedTtlHours: parsePositiveIntEnv('MEDIA_ABANDONED_TTL_HOURS', ABANDONED_IMAGE_TTL_HOURS, {
       min: 1,
@@ -164,6 +167,11 @@ function getMediaLimits() {
       min: 5,
       max: 1440,
     }),
+    uncertainReconcileGraceMinutes: parsePositiveIntEnv(
+      'MEDIA_UNCERTAIN_RECONCILE_MINUTES',
+      UNCERTAIN_RECONCILE_GRACE_MINUTES,
+      { min: 1, max: 60 }
+    ),
     maxDeleteAttempts: parsePositiveIntEnv('MEDIA_MAX_DELETE_ATTEMPTS', MAX_DELETE_ATTEMPTS, {
       min: 1,
       max: 25,
@@ -171,31 +179,39 @@ function getMediaLimits() {
     maxUnattachedPerSeller: parsePositiveIntEnv(
       'MEDIA_MAX_UNATTACHED_PER_SELLER',
       MAX_UNATTACHED_IMAGES_PER_SELLER,
-      { min: 1, max: 500 }
+      { min: 1, max: 100 }
     ),
     dailyUploadCountLimit: parsePositiveIntEnv('MEDIA_DAILY_UPLOAD_LIMIT', DAILY_UPLOAD_COUNT_LIMIT, {
       min: 1,
-      max: 10_000,
+      max: 1000,
     }),
     dailyUploadByteBudget: parsePositiveIntEnv('MEDIA_DAILY_BYTE_BUDGET', DAILY_UPLOAD_BYTE_BUDGET, {
-      min: 1024 * 1024,
-      max: 10 * 1024 * 1024 * 1024,
+      min: 1024,
+      max: 1024 * 1024 * 1024,
     }),
     maxConcurrentUploads: parsePositiveIntEnv('MEDIA_MAX_CONCURRENT_UPLOADS', MAX_CONCURRENT_UPLOADS, {
       min: 1,
-      max: 20,
+      max: 8,
     }),
     maxUploadQueue: parsePositiveIntEnv('MEDIA_MAX_UPLOAD_QUEUE', MAX_UPLOAD_QUEUE, {
       min: 0,
-      max: 50,
+      max: 16,
+    }),
+    uploadQueueTimeoutMs: parsePositiveIntEnv('MEDIA_UPLOAD_QUEUE_TIMEOUT_MS', UPLOAD_QUEUE_TIMEOUT_MS, {
+      min: 50,
+      max: 30_000,
     }),
     uploadTimeoutMs: parsePositiveIntEnv('CLOUDINARY_UPLOAD_TIMEOUT_MS', CLOUDINARY_UPLOAD_TIMEOUT_MS, {
-      min: 1000,
+      min: 200,
       max: 60_000,
     }),
     destroyTimeoutMs: parsePositiveIntEnv('CLOUDINARY_DESTROY_TIMEOUT_MS', CLOUDINARY_DESTROY_TIMEOUT_MS, {
-      min: 1000,
+      min: 200,
       max: 60_000,
+    }),
+    lookupTimeoutMs: parsePositiveIntEnv('CLOUDINARY_LOOKUP_TIMEOUT_MS', CLOUDINARY_LOOKUP_TIMEOUT_MS, {
+      min: 200,
+      max: 30_000,
     }),
   };
 }

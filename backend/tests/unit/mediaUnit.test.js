@@ -23,6 +23,7 @@ const {
   validateUpdateVariantManagedProductPayload,
   validateImageAssetIds,
 } = require('../../src/validators/productValidator');
+const { createBoundedSemaphore } = require('../../src/utils/boundedSemaphore');
 
 const ENV_BACKUP = { ...process.env };
 
@@ -239,5 +240,71 @@ describe('Unit Tests: Media Validation, Cloudinary Config, Delivery Profiles & P
     );
     assert.equal(rawUpdateOnManaged.ok, false);
     assert.equal(rawUpdateOnManaged.status, 409);
+  });
+
+  it('enforces conservative development defaults and rejects unsafe/unlimited env overrides', () => {
+    delete process.env.MEDIA_DAILY_UPLOAD_LIMIT;
+    delete process.env.MEDIA_DAILY_BYTE_BUDGET;
+    delete process.env.MEDIA_MAX_CONCURRENT_UPLOADS;
+    delete process.env.MEDIA_MAX_UPLOAD_QUEUE;
+    delete process.env.MEDIA_MAX_UNATTACHED_PER_SELLER;
+
+    const defaults = getMediaLimits();
+    assert.equal(defaults.dailyUploadCountLimit, 100);
+    assert.equal(defaults.dailyUploadByteBudget, 100 * 1024 * 1024);
+    assert.equal(defaults.maxConcurrentUploads, 2);
+    assert.equal(defaults.maxUploadQueue, 4);
+    assert.equal(defaults.maxUnattachedPerSeller, 30);
+
+    // Unsafe overrides (0, negative, Infinity, above ceiling) fall back safely
+    process.env.MEDIA_DAILY_UPLOAD_LIMIT = '0';
+    process.env.MEDIA_DAILY_BYTE_BUDGET = '-500';
+    process.env.MEDIA_MAX_CONCURRENT_UPLOADS = '999999';
+    process.env.MEDIA_MAX_UPLOAD_QUEUE = 'Infinity';
+    const safeLimits = getMediaLimits();
+    assert.equal(safeLimits.dailyUploadCountLimit, 100);
+    assert.equal(safeLimits.dailyUploadByteBudget, 100 * 1024 * 1024);
+    assert.equal(safeLimits.maxConcurrentUploads, 2);
+    assert.equal(safeLimits.maxUploadQueue, 4);
+  });
+
+  it('removes timed-out and cancelled queue entries cleanly without consuming future semaphore slots', async () => {
+    const sem = createBoundedSemaphore({
+      getMaxConcurrent: () => 1,
+      getMaxQueue: () => 2,
+      getQueueTimeoutMs: () => 40,
+    });
+
+    const permit1 = await sem.acquire();
+    assert.deepEqual(sem.getStats(), { active: 1, queued: 0 });
+
+    // 1. Queue waiterA that will time out, and waiterB that cancels via AbortController
+    const waiterA = sem.acquire();
+    const ac = new AbortController();
+    const waiterB = sem.acquire({ signal: ac.signal });
+    assert.deepEqual(sem.getStats(), { active: 1, queued: 2 });
+
+    // Queue full (maxQueue=2) rejects third waiter immediately with 429
+    await assert.rejects(() => sem.acquire(), (err) => err.status === 429);
+
+    // Cancel waiterB immediately
+    ac.abort();
+    await assert.rejects(() => waiterB, (err) => err.status === 499);
+    assert.deepEqual(sem.getStats(), { active: 1, queued: 1 });
+
+    // Wait for waiterA to time out
+    await assert.rejects(() => waiterA, (err) => err.status === 503);
+    assert.deepEqual(sem.getStats(), { active: 1, queued: 0 });
+
+    // Enqueue a valid waiterC and release permit1 -> waiterC must immediately get the slot!
+    const waiterC = sem.acquire();
+    permit1.release();
+    // Calling release twice is a safe no-op
+    permit1.release();
+
+    const permitC = await waiterC;
+    assert.deepEqual(sem.getStats(), { active: 1, queued: 0 });
+    permitC.release();
+    assert.deepEqual(sem.getStats(), { active: 0, queued: 0 });
   });
 });
