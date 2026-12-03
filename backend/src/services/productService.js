@@ -3,6 +3,7 @@ const {
   sequelize,
   Product,
   ProductVariant,
+  ProductImage,
   OrderItem,
   CartItem,
   Review,
@@ -10,7 +11,14 @@ const {
 const {
   INVENTORY_MODES,
   MAX_VARIANTS_PER_PRODUCT,
+  MAX_IMAGES_PER_PRODUCT,
+  MAX_IMAGE_URL_LENGTH,
 } = require('../constants/productConstants');
+const {
+  IMAGE_STATES,
+  IMAGE_MODES,
+} = require('../constants/mediaConstants');
+const { safelyDeletePendingImages } = require('./mediaService');
 const {
   isValidUuid,
   comparePriceStrings,
@@ -116,10 +124,18 @@ async function getSellerProductById({ productId, sellerId }) {
         as: 'variants',
         required: false,
       },
+      {
+        model: ProductImage,
+        as: 'images',
+        where: { state: IMAGE_STATES.ATTACHED },
+        required: false,
+      },
     ],
     order: [
       [{ model: ProductVariant, as: 'variants' }, 'createdAt', 'ASC'],
       [{ model: ProductVariant, as: 'variants' }, 'id', 'ASC'],
+      [{ model: ProductImage, as: 'images' }, 'sortOrder', 'ASC'],
+      [{ model: ProductImage, as: 'images' }, 'id', 'ASC'],
     ],
   });
 
@@ -128,6 +144,148 @@ async function getSellerProductById({ productId, sellerId }) {
   }
 
   return product;
+}
+
+async function reconcileProductImagesInTransaction({
+  product,
+  imageAssetIds,
+  sellerId,
+  retainLegacyImgs,
+  transaction,
+  isNewProduct = false,
+}) {
+  const currentlyAttached = isNewProduct
+    ? []
+    : await ProductImage.findAll({
+        where: {
+          productId: product.id,
+          state: IMAGE_STATES.ATTACHED,
+        },
+        order: [['id', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+  const allInvolvedIdSet = new Set(imageAssetIds);
+  for (const img of currentlyAttached) {
+    allInvolvedIdSet.add(img.id);
+  }
+  const sortedInvolvedIds = Array.from(allInvolvedIdSet).sort();
+
+  const lockedRows = sortedInvolvedIds.length > 0
+    ? await ProductImage.findAll({
+        where: { id: { [Op.in]: sortedInvolvedIds } },
+        order: [['id', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      })
+    : [];
+
+  const rowById = new Map(lockedRows.map((r) => [r.id, r]));
+  const targetImages = [];
+
+  for (const reqId of imageAssetIds) {
+    const imgRow = rowById.get(reqId);
+    if (!imgRow || imgRow.uploadedBy !== sellerId) {
+      throw new AppError(404, 'Image asset not found or unauthorized.');
+    }
+
+    const isAlreadyAttachedToThisProduct =
+      imgRow.state === IMAGE_STATES.ATTACHED && imgRow.productId === product.id;
+    const isReadyUnattached =
+      imgRow.state === IMAGE_STATES.READY && imgRow.productId === null;
+
+    if (!isAlreadyAttachedToThisProduct && !isReadyUnattached) {
+      if (imgRow.state === IMAGE_STATES.ATTACHED && imgRow.productId !== product.id) {
+        throw new AppError(409, 'One or more image assets are already attached to another product.');
+      }
+      throw new AppError(409, 'One or more image assets are not ready or have been deleted.');
+    }
+
+    if (!imgRow.secureUrl || imgRow.secureUrl.length > MAX_IMAGE_URL_LENGTH) {
+      throw new AppError(400, 'Image asset URL is missing or exceeds maximum URL length.');
+    }
+
+    targetImages.push(imgRow);
+  }
+
+  let preservedLegacyUrls = [];
+  if (!isNewProduct) {
+    const existingImgs = Array.isArray(product.imgs) ? product.imgs : [];
+    if (product.imageMode === IMAGE_MODES.LEGACY) {
+      if (existingImgs.length > 0 && retainLegacyImgs === undefined) {
+        throw new AppError(
+          409,
+          'This product has existing legacy image URLs. Specify retainLegacyImgs: true to keep them alongside managed images, or retainLegacyImgs: false to replace them.'
+        );
+      }
+      preservedLegacyUrls = retainLegacyImgs === true ? existingImgs : [];
+    } else {
+      const currentlyAttachedUrls = new Set(currentlyAttached.map((img) => img.secureUrl));
+      const existingUnmanaged = existingImgs.filter((url) => !currentlyAttachedUrls.has(url));
+      preservedLegacyUrls = retainLegacyImgs === false ? [] : existingUnmanaged;
+    }
+  }
+
+  const managedUrls = targetImages.map((img) => img.secureUrl);
+  const nextImgs = [...managedUrls, ...preservedLegacyUrls];
+
+  if (nextImgs.length > MAX_IMAGES_PER_PRODUCT) {
+    throw new AppError(
+      400,
+      `A product cannot exceed ${MAX_IMAGES_PER_PRODUCT} total gallery images.`
+    );
+  }
+
+  const targetIdSet = new Set(imageAssetIds);
+  const detachedImageIds = [];
+  const detachTime = new Date();
+
+  // Pass 1: Detach removed images cleanly
+  for (const existing of currentlyAttached) {
+    if (!targetIdSet.has(existing.id)) {
+      existing.state = IMAGE_STATES.DELETE_PENDING;
+      existing.productId = null;
+      existing.sortOrder = null;
+      existing.deleteRequestedAt = existing.deleteRequestedAt || detachTime;
+      await existing.save({ transaction });
+      detachedImageIds.push(existing.id);
+    }
+  }
+
+  // Pass 2: Move retained images with changing indices to temporary non-colliding slots (>= 1000)
+  // to avoid transient unique violations on (productId, sortOrder) during swaps.
+  const targetIndexById = new Map(imageAssetIds.map((id, idx) => [id, idx]));
+  let tempOffset = 1000;
+  for (const existing of currentlyAttached) {
+    if (!targetIdSet.has(existing.id)) continue;
+    const targetIdx = targetIndexById.get(existing.id);
+    if (existing.sortOrder !== targetIdx) {
+      existing.sortOrder = tempOffset;
+      tempOffset += 1;
+      await existing.save({ transaction });
+    }
+  }
+
+  // Pass 3: Assign final ordered gallery positions 0..N-1 and ATTACHED state
+  for (let idx = 0; idx < targetImages.length; idx += 1) {
+    const imgRow = targetImages[idx];
+    if (
+      imgRow.productId !== product.id ||
+      imgRow.state !== IMAGE_STATES.ATTACHED ||
+      imgRow.sortOrder !== idx
+    ) {
+      imgRow.productId = product.id;
+      imgRow.state = IMAGE_STATES.ATTACHED;
+      imgRow.sortOrder = idx;
+      await imgRow.save({ transaction });
+    }
+  }
+
+  product.imgs = nextImgs;
+  product.imageMode = IMAGE_MODES.MANAGED;
+
+  return { detachedImageIds };
 }
 
 async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
@@ -193,11 +351,24 @@ async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
           imgs: validated.imgs,
           facets: validated.facets,
           inventoryMode: INVENTORY_MODES.VARIANT,
+          imageMode: validated.imageAssetIds !== undefined ? IMAGE_MODES.MANAGED : IMAGE_MODES.LEGACY,
           price: derived.price,
           pStock: derived.pStock,
         },
         { transaction }
       );
+
+      if (validated.imageAssetIds !== undefined) {
+        await reconcileProductImagesInTransaction({
+          product: createdProduct,
+          imageAssetIds: validated.imageAssetIds,
+          sellerId,
+          retainLegacyImgs: false,
+          transaction,
+          isNewProduct: true,
+        });
+        await createdProduct.save({ transaction });
+      }
 
       const batchTimestamp = Date.now();
       await ProductVariant.bulkCreate(
@@ -482,6 +653,18 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
       if (parentUpdates.isPre !== undefined) product.isPre = parentUpdates.isPre;
       if (parentUpdates.status !== undefined) product.status = parentUpdates.status;
 
+      let detachedImageIds = [];
+      if (parentUpdates.imageAssetIds !== undefined) {
+        const imgResult = await reconcileProductImagesInTransaction({
+          product,
+          imageAssetIds: parentUpdates.imageAssetIds,
+          sellerId,
+          retainLegacyImgs: parentUpdates.retainLegacyImgs,
+          transaction,
+        });
+        detachedImageIds = imgResult.detachedImageIds;
+      }
+
       const derived = computeDerivedParentMetrics(projectedAll);
       product.price = derived.price;
       product.pStock = derived.pStock;
@@ -489,6 +672,10 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
 
       await product.save({ transaction });
       await transaction.commit();
+
+      if (detachedImageIds.length > 0) {
+        await safelyDeletePendingImages(detachedImageIds).catch(() => {});
+      }
 
       return await getSellerProductById({ productId: product.id, sellerId });
     }
@@ -530,8 +717,24 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
       product.facets = mergeFacetsSafely(product.facets, updates.facetsPatch);
     }
 
+    let legacyDetachedImageIds = [];
+    if (updates.imageAssetIds !== undefined) {
+      const imgResult = await reconcileProductImagesInTransaction({
+        product,
+        imageAssetIds: updates.imageAssetIds,
+        sellerId,
+        retainLegacyImgs: updates.retainLegacyImgs,
+        transaction,
+      });
+      legacyDetachedImageIds = imgResult.detachedImageIds;
+    }
+
     await product.save({ transaction });
     await transaction.commit();
+
+    if (legacyDetachedImageIds.length > 0) {
+      await safelyDeletePendingImages(legacyDetachedImageIds).catch(() => {});
+    }
 
     return await getSellerProductById({ productId: product.id, sellerId });
   } catch (error) {
@@ -595,6 +798,24 @@ async function deleteManagedProduct({ productId, sellerId }) {
       );
     }
 
+    const attachedImages = await ProductImage.findAll({
+      where: { productId: product.id },
+      order: [['id', 'ASC']],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    const detachedImageIds = [];
+    const detachTime = new Date();
+    for (const img of attachedImages) {
+      img.state = IMAGE_STATES.DELETE_PENDING;
+      img.productId = null;
+      img.sortOrder = null;
+      img.deleteRequestedAt = img.deleteRequestedAt || detachTime;
+      await img.save({ transaction });
+      detachedImageIds.push(img.id);
+    }
+
     await ProductVariant.destroy({
       where: { productId: product.id },
       transaction,
@@ -602,6 +823,10 @@ async function deleteManagedProduct({ productId, sellerId }) {
 
     await product.destroy({ transaction });
     await transaction.commit();
+
+    if (detachedImageIds.length > 0) {
+      await safelyDeletePendingImages(detachedImageIds).catch(() => {});
+    }
 
     return { id: product.id, deleted: true };
   } catch (error) {

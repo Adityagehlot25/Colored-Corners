@@ -1,5 +1,6 @@
 const { DataTypes } = require('sequelize');
 const seq = require('../config/database');
+const { serializeProductImage } = require('../utils/mediaDelivery');
 
 const Product = seq.define('Product', {
     id: {
@@ -59,6 +60,14 @@ const Product = seq.define('Product', {
             isIn: [['LEGACY', 'VARIANT']],
         },
     },
+    imageMode: {
+        type: DataTypes.STRING(16),
+        allowNull: false,
+        defaultValue: 'LEGACY',
+        validate: {
+            isIn: [['LEGACY', 'MANAGED']],
+        },
+    },
     imgs: {
         type: DataTypes.ARRAY(DataTypes.STRING),
         defaultValue: [],
@@ -104,6 +113,11 @@ Product.prototype.toJSON = function () {
     values.average_rating = avg;
     values.totalReviews = count;
     values.review_count = count;
+
+    if (Array.isArray(values.images)) {
+        values.images = values.images.map(serializeProductImage);
+    }
+
     return values;
 };
 

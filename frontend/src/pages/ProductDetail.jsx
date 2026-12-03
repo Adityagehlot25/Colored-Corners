@@ -8,6 +8,7 @@ import StarRating from '../components/StarRating';
 import ProductReviews from '../components/ProductReviews';
 import { useCart } from '../context/CartContext';
 import { isProductReviewsEnabled } from '../config/featureFlags';
+import { buildOptimizedImageUrl } from '../utils/mediaDelivery';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 const reviewsEnabled = isProductReviewsEnabled();
@@ -290,7 +291,7 @@ export default function ProductDetail() {
             className="w-full max-w-[584px] aspect-square lg:w-[584px] lg:h-[584px] rounded-[12px] overflow-hidden relative bg-[#EAE6DC] cursor-zoom-in shrink-0 border border-[#DBD0BC]"
           >
             <img
-              src={selectedImage || imageList[0]}
+              src={buildOptimizedImageUrl(selectedImage || imageList[0], isHovered ? 'ZOOM' : 'MAIN_PRODUCT')}
               alt={product.name}
               className={`w-full h-full object-cover transition-transform duration-200 ease-out pointer-events-none ${
                 isHovered ? 'scale-[1.85]' : 'scale-100'
@@ -325,7 +326,7 @@ export default function ProductDetail() {
                     }`}
                   >
                     <img
-                      src={imgSrc}
+                      src={buildOptimizedImageUrl(imgSrc, 'GALLERY_THUMBNAIL')}
                       alt={`${product.name} thumbnail ${idx + 1}`}
                       className="w-full h-full object-cover rounded-[8px]"
                     />

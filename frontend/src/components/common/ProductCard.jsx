@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCart } from '../../context/CartContext';
+import { buildOptimizedImageUrl } from '../../utils/mediaDelivery';
 
 /**
  * ProductCard
@@ -180,7 +181,7 @@ export default function ProductCard({
       {/* 1.1 Product Image Container (300px × 300px) */}
       <div className="relative w-[300px] h-[300px] rounded-[12px] border border-[#DBD0BC] bg-[#E1E1D7] pt-[8px] pr-[10px] pb-[8px] pl-[10px] overflow-hidden flex items-center justify-center shrink-0">
         <img
-          src={displayImage}
+          src={buildOptimizedImageUrl(displayImage, 'CATALOGUE_CARD')}
           alt={name}
           className={`w-full h-full object-cover rounded-[8px] transition-transform duration-500 group-hover:scale-[1.03] ${
             isOutOfStock ? 'opacity-70 grayscale-[30%]' : ''

@@ -42,15 +42,45 @@ async function getMigrationStatus(sequelize) {
 }
 
 async function withAdvisoryLock(sequelize, fn) {
-  await sequelize.query('SELECT pg_advisory_lock(:lockKey);', {
-    replacements: { lockKey: MIGRATION_ADVISORY_LOCK_KEY },
-  });
+  if (sequelize.options?.pool?.max === 1) {
+    throw new Error('Migration advisory locking requires Sequelize pool.max >= 2.');
+  }
+
+  const connection = await sequelize.connectionManager.getConnection({ type: 'write' });
+  let lockAcquired = false;
+  let fnThrew = false;
+
   try {
+    await connection.query('SELECT pg_advisory_lock($1);', [MIGRATION_ADVISORY_LOCK_KEY]);
+    lockAcquired = true;
     return await fn();
+  } catch (err) {
+    fnThrew = true;
+    throw err;
   } finally {
-    await sequelize.query('SELECT pg_advisory_unlock(:lockKey);', {
-      replacements: { lockKey: MIGRATION_ADVISORY_LOCK_KEY },
-    });
+    if (lockAcquired) {
+      let unlockSucceeded = false;
+      let unlockErr = null;
+      try {
+        const res = await connection.query('SELECT pg_advisory_unlock($1) AS unlocked;', [
+          MIGRATION_ADVISORY_LOCK_KEY,
+        ]);
+        unlockSucceeded = Boolean(res?.rows?.[0]?.unlocked);
+      } catch (err) {
+        unlockErr = err;
+      }
+
+      if (unlockErr || !unlockSucceeded) {
+        await sequelize.connectionManager.destroyConnection(connection).catch(() => {});
+        if (unlockErr && !fnThrew) {
+          throw unlockErr;
+        }
+      } else {
+        await sequelize.connectionManager.releaseConnection(connection);
+      }
+    } else {
+      await sequelize.connectionManager.releaseConnection(connection);
+    }
   }
 }
 

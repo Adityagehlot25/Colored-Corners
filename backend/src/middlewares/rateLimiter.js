@@ -1,4 +1,4 @@
-const rateLimit = require('express-rate-limit');
+const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
 // 1. Auth Limiter: Prevents Brute Force and Credential Stuffing
 exports.authLimiter = rateLimit({
@@ -26,3 +26,27 @@ exports.globalLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+// 4. Media Upload Limiter: Protects server memory, sharp decoder, and Cloudinary free-tier quota
+exports.createMediaUploadLimiter = ({ windowMs = 15 * 60 * 1000, max } = {}) => {
+  const envMax = Number(process.env.MEDIA_UPLOAD_RATE_LIMIT_MAX);
+  const resolvedMax =
+    max !== undefined
+      ? max
+      : Number.isInteger(envMax) && envMax > 0
+        ? envMax
+        : process.env.NODE_ENV === 'production'
+          ? 60
+          : 120;
+
+  return rateLimit({
+    windowMs,
+    max: resolvedMax,
+    keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : ipKeyGenerator(req.ip)),
+    message: { message: 'Too many image upload requests. Please wait before uploading again.' },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+};
+
+exports.mediaUploadLimiter = exports.createMediaUploadLimiter();

@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
+import { buildOptimizedImageUrl } from '../utils/mediaDelivery';
 
 export default function CartSidebar() {
   const { isCartOpen, setIsCartOpen, closeCart, cart, updateQuantity, removeFromCart } = useCart();
@@ -130,7 +131,7 @@ export default function CartSidebar() {
                     className="w-20 h-20 rounded-lg overflow-hidden bg-[#FFF9EE] shrink-0 border border-[#E8E1D3]"
                   >
                     <img
-                      src={product.imgs?.[0] || 'https://via.placeholder.com/150'}
+                      src={buildOptimizedImageUrl(product.imgs?.[0], 'INVENTORY_THUMBNAIL') || 'https://via.placeholder.com/150'}
                       alt={product.name || 'Product'}
                       className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
                     />

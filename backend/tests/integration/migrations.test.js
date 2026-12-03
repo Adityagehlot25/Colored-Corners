@@ -42,18 +42,18 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
     try {
       const beforeStatus = await getMigrationStatus(freshSeq);
       assert.equal(beforeStatus.applied.length, 0);
-      assert.equal(beforeStatus.pending.length, 2);
+      assert.equal(beforeStatus.pending.length, 3);
 
       // Production safety guard must refuse boot when pending migrations exist
       await assert.rejects(() => assertNoPendingMigrations(freshSeq), /Pending database migrations detected/);
 
       const firstRun = await runMigrations(freshSeq);
-      assert.equal(firstRun.executed.length, 2);
+      assert.equal(firstRun.executed.length, 3);
 
       // Repeat invocation must be safe no-op
       const secondRun = await runMigrations(freshSeq);
       assert.equal(secondRun.executed.length, 0);
-      assert.equal(secondRun.alreadyApplied.length, 2);
+      assert.equal(secondRun.alreadyApplied.length, 3);
 
       await assertNoPendingMigrations(freshSeq);
 
@@ -66,6 +66,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
         'users',
         'products',
         'product_variants',
+        'product_images',
         'orders',
         'order_items',
         'carts',
@@ -233,7 +234,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
 
       // Run migrations on populated legacy database
       const run1 = await runMigrations(legacySeq);
-      assert.equal(run1.executed.length, 2);
+      assert.equal(run1.executed.length, 3);
 
       // Repeat run must be safe no-op
       const run2 = await runMigrations(legacySeq);
@@ -249,6 +250,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
       assert.equal(products[0].pStock, 7);
       assert.equal(products[0].category, 'Apparel');
       assert.equal(products[0].inventoryMode, 'LEGACY');
+      assert.equal(products[0].imageMode, 'LEGACY');
 
       const [sellers] = await legacySeq.query(`SELECT * FROM users WHERE id = :sid;`, {
         replacements: { sid: legacySellerId },
@@ -281,6 +283,41 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
       }
     } finally {
       await legacySeq.close();
+    }
+  });
+
+  it('serializes concurrent migration execution with pinned advisory lock and releases lock cleanly', async () => {
+    await recreateTestDb(adminSeq, FRESH_DB);
+    const seqA = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${FRESH_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+      pool: { max: 5, min: 0 },
+    });
+    const seqB = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${FRESH_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+      pool: { max: 5, min: 0 },
+    });
+
+    try {
+      const [resA, resB] = await Promise.all([
+        runMigrations(seqA),
+        runMigrations(seqB),
+      ]);
+
+      const totalExecuted = resA.executed.length + resB.executed.length;
+      assert.equal(totalExecuted, 3, 'Exactly one runner should execute each migration');
+
+      // Verify session advisory lock 63918274 is completely released across all sessions
+      const [locks] = await adminSeq.query(`
+        SELECT count(*)::int AS cnt
+        FROM pg_locks
+        WHERE locktype = 'advisory' AND objid = 63918274;
+      `);
+      assert.equal(locks[0].cnt, 0, 'Advisory lock should not remain held after migration completion');
+    } finally {
+      await seqA.close();
+      await seqB.close();
     }
   });
 });

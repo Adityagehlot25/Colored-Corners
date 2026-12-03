@@ -140,14 +140,14 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 #### CC-015 — Controlled database migrations
 - **Severity:** P1 | **Benefit:** Very High (predictable, reviewable schema evolution) | **Effort:** L | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
 - **Release Gate:** Before managing valuable production database contents.
-- **Completed in Phase 1:** Removed `sequelize.sync({ alter: true })` from `backend/server.js`, introduced `SequelizeMeta`-tracked advisory-locked migrations (`backend/src/migrations/migrator.js`, `001` baseline, `002` Phase 1 variants/approvals/FK protections), added `npm run migrate` / `migrate:status` scripts, and enforced `assertNoPendingMigrations` on production startup.
-- **Remaining Scope:** Full production backup/rollback automation, CI migration dry-run checks, and applying Phase 1 migrations to developer/staging/production databases.
+- **Completed in Phase 1 & Phase 2:** Removed `sequelize.sync({ alter: true })` from `backend/server.js`, introduced `SequelizeMeta`-tracked advisory-locked migrations (`backend/src/migrations/migrator.js` with pinned-connection locking in Phase 2, `001` baseline, `002` Phase 1 variants/approvals/FK protections, `003` Phase 2 `product_images` & `imageMode`), added `npm run migrate` / `migrate:status` scripts, and enforced `assertNoPendingMigrations` on production startup.
+- **Remaining Scope:** Full production backup/rollback automation, CI migration dry-run checks, and applying Phase 2 Migration `003` to developer/staging/production databases.
 - **Files:** `backend/server.js`, `backend/src/migrations/`, `backend/scripts/migrate.js`, `backend/package.json`.
 
 #### CC-016 — Automated tests for critical application flows
 - **Severity:** P1 | **Benefit:** Very High (regression prevention across auth, cart, checkout, and fulfillment) | **Effort:** L–XL | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
-- **Completed in Phase 1:** Established Node built-in test runner (`backend/package.json` `npm test`, 40 tests across 8 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy migration runs, registration/SMTP-failure/verification-recovery flows, and backend auth/catalog/cart/checkout/review regressions (mocked Razorpay & SMTP).
-- **Remaining Scope:** Frontend unit/component/E2E test automation, CI workflow execution, and future Phase 2–4 end-to-end test suites.
+- **Completed in Phase 1 & Phase 2:** Established Node built-in test runner (`backend/package.json` `npm test`, **61/61** tests across 12 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy/concurrent migrations, registration/SMTP-failure/verification-recovery flows, Phase 2 media validation/delivery/API/security/failure-recovery/concurrency suites, and backend auth/catalog/cart/checkout/review regressions (mocked Cloudinary, Razorpay & SMTP).
+- **Remaining Scope:** Live Cloudinary smoke re-verification after `CLOUDINARY_CLOUD_NAME` update, frontend unit/component/E2E test automation, CI workflow execution, and Phase 3–4 end-to-end test suites.
 - **Files:** `backend/package.json`, `backend/tests/`, `frontend/package.json`.
 
 #### CC-017 — Production authentication and OAuth security review
@@ -163,8 +163,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 #### CC-019 — Production security and deployment configuration
 - **Severity:** P1 | **Benefit:** High (predictable and appropriately secured production runtime) | **Effort:** M–L | **Verification:** Verified Open | **Scheduling:** Deferred
 - **Release Gate:** Before public production deployment.
-- **Issue:** `backend/server.js` uses open `cors()`, lacks `trust proxy` configuration for `express-rate-limit` behind reverse proxies, and lacks startup environment variable validation. Additionally, local SMTP credentials currently fail (`EAUTH 535`), and production email infrastructure/credentials + resilient transactional email delivery must be configured before launch (bounded SMTP timeouts and graceful `verificationEmailSent: false` fallback are now implemented in `sendEmail.js` and `authController.js`).
-- **Files:** `backend/server.js`, `database.js`, `rateLimiter.js`, `sendEmail.js`, `authController.js`, `backend/package.json`, `frontend/vite.config.js`.
+- **Issue:** `backend/server.js` uses open `cors()`, lacks `trust proxy` configuration for `express-rate-limit` behind reverse proxies, and lacks startup environment variable validation. Project owner confirmed local Gmail SMTP delivery works in `colored_corners_dev_v2`, while live Cloudinary smoke verification is pending `CLOUDINARY_CLOUD_NAME` correction and production email/media/cleanup scheduler configuration remains open before launch.
+- **Files:** `backend/server.js`, `database.js`, `rateLimiter.js`, `sendEmail.js`, `authController.js`, `cloudinary.js`, `cleanup-media.js`, `backend/package.json`, `frontend/vite.config.js`.
 
 ---
 
@@ -261,6 +261,15 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Scope & Distinction:** Product-level reactivation and post-launch review strategy per [DECISIONS.md ADR-010](./DECISIONS.md#adr-010-defer-public-product-reviews-and-ratings-for-initial-launch) — distinct from technical-debt entries `CC-014` (completed review implementation) and `CC-031` (dual-casing rating fields), which remain unaffected in their respective statuses.
 - **Future Considerations (Not Finalized Requirements):** Collecting feedback from genuine customers, encouraging verified-purchase reviews, defining moderation and publication policies, reintroducing ratings/review sections, hiding rating indicators on products without reviews, and evaluating post-purchase review requests (no arbitrary minimum review counts or publication thresholds are approved yet).
 - **Files:** `frontend/src/config/featureFlags.js`, `backend/src/config/featureFlags.js`, `backend/src/middlewares/featureFlagMiddleware.js`, `frontend/src/pages/ProductDetail.jsx`, `frontend/src/components/ProductReviews.jsx`, `backend/src/routes/productRoutes.js`, `backend/src/routes/reviewRoutes.js`.
+
+#### CC-042 — Future Media Scalability, Variant Media & Operations
+- **Severity:** P2 | **Benefit:** Medium–High (supports larger catalog/team scale beyond initial launch) | **Effort:** M–L | **Verification:** Documented — Future Scope | **Scheduling:** Planned / Deferred Post-Launch
+- **Future Considerations (Outside Phase 2 Scope):**
+  - Variant-specific image galleries if distinct variant photography is later required beyond shared parent `Product` galleries.
+  - Signed direct browser-to-Cloudinary uploads if seller upload volume outgrows server-mediated uploads.
+  - Explicitly scheduled production execution of `npm run media:cleanup` and periodic Cloudinary free-plan usage/credit monitoring (`cloudinary.api.usage()`).
+  - Provider portability via `cloudinaryStorageService.js` abstraction if commercial/storage needs evolve.
+- **Files:** `backend/src/services/cloudinaryStorageService.js`, `mediaService.js`, `backend/scripts/cleanup-media.js`, `ProductImage.js`.
 
 ---
 

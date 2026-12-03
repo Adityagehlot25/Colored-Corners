@@ -11,6 +11,7 @@ const paymentRoutes = require('./src/routes/paymentRoutes');
 const orderRoutes = require('./src/routes/orderRoutes');
 const authRoutes = require('./src/routes/authRoutes');
 const productRoutes = require('./src/routes/productRoutes');
+const mediaRoutes = require('./src/routes/mediaRoutes');
 const { globalLimiter } = require('./src/middlewares/rateLimiter');
 const cartRoutes = require('./src/routes/cartRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
@@ -32,6 +33,7 @@ app.use('/orders', orderRoutes);
 app.use('/auth', authRoutes);
 
 app.use('/products', globalLimiter, productRoutes);
+app.use('/media', mediaRoutes);
 app.use('/cart', globalLimiter, cartRoutes);
 app.use('/admin', adminRoutes);
 app.use('/reviews', reviewRoutes);

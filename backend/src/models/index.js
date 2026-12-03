@@ -4,6 +4,7 @@ const sequelize = require('../config/database');
 const User = require('./User');
 const Product = require('./Product');
 const ProductVariant = require('./ProductVariant');
+const ProductImage = require('./ProductImage');
 const Order = require('./Order');
 const OrderItem = require('./OrderItem');
 const Cart = require('./Cart');
@@ -27,6 +28,14 @@ OrderItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 // Product <-> ProductVariant (One-to-Many)
 Product.hasMany(ProductVariant, { foreignKey: 'productId', as: 'variants', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 ProductVariant.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
+
+// Product <-> ProductImage (One-to-Many; SET NULL preserves cleanup metadata on product delete)
+Product.hasMany(ProductImage, { foreignKey: 'productId', as: 'images', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
+ProductImage.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
+
+// User <-> ProductImage (One-to-Many; uploader ownership)
+User.hasMany(ProductImage, { foreignKey: 'uploadedBy', as: 'uploadedImages', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+ProductImage.belongsTo(User, { foreignKey: 'uploadedBy', as: 'uploader' });
 
 // --- Cart Relationships ---
 
@@ -58,6 +67,7 @@ module.exports = {
   User,
   Product,
   ProductVariant,
+  ProductImage,
   Order,
   OrderItem,
   Cart,

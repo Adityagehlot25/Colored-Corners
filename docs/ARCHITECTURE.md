@@ -12,6 +12,7 @@
 
 [Express 5 API (:8080)]
    ├── Sequelize ORM ──▶ [PostgreSQL (DATABASE_URL)]
+   ├── Cloudinary SDK ─▶ [Cloudinary Media API & CDN (res.cloudinary.com)]
    ├── OAuth2 REST ────▶ [Google Identity Platform]
    ├── Razorpay SDK ───▶ [Razorpay Orders API]
    └── Nodemailer ─────▶ [SMTP Server (EMAIL_HOST:EMAIL_PORT)]
@@ -30,6 +31,7 @@
    - `/orders` → `orderRoutes.js`
    - `/auth` → `authRoutes.js`
    - `/products` → `globalLimiter` + `productRoutes.js`
+   - `/media` → `mediaRoutes.js` (`protect` + `requireInternalSeller` + `mediaUploadLimiter` / `globalLimiter`)
    - `/cart` → `globalLimiter` + `cartRoutes.js`
    - `/admin` → `adminRoutes.js`
    - `/reviews` → `reviewRoutes.js`
@@ -45,7 +47,10 @@
 Configured in `backend/src/config/database.js` (PostgreSQL dialect, pool `max: 5`, `logging: false`) and `backend/src/models/index.js`:
 
 - **`User` (`users`)**: UUID PK, `email` (unique, lowercased/trimmed), `passwordHash`, `firstName`, `lastName`, `role` (`CUSTOMER` | `SELLER` | `ADMIN`), `authProvider` (`local` | `google`), `oauthId` (unique), `emailStatus` (`UNVERIFIED` | `VERIFIED`), verification/reset token fields, `isSuspended`, plus Phase 1 internal seller columns: `isApprovedSeller` (`BOOLEAN NOT NULL DEFAULT false`), `sellerApprovedAt` (`TIMESTAMPTZ`), `sellerApprovedBy` (`UUID` FK → `users.id ON DELETE SET NULL`).
-- **`Product` (`products`)**: UUID PK, `sellerId` (`UUID`, indexed via `products_seller_id_idx`), `sku` (unique), `name`, `desc`, `price` (`DECIMAL(10,2)`), `pStock` (`INTEGER >= 0`), `status` (`DRAFT` | `ACTIVE` | `OUT_OF_STOCK`), `isFinalSale`, `category`, `isPre`, `inventoryMode` (`VARCHAR(16) NOT NULL DEFAULT 'LEGACY'`, `CHECK ("inventoryMode" IN ('LEGACY', 'VARIANT'))`), `imgs` (`VARCHAR(255)[]`), `facets` (`JSONB`), and dual-named rating stats normalized in `Product.prototype.toJSON`.
+- **`Product` (`products`)**: UUID PK, `sellerId` (`UUID`, indexed via `products_seller_id_idx`), `sku` (unique), `name`, `desc`, `price` (`DECIMAL(10,2)`), `pStock` (`INTEGER >= 0`), `status` (`DRAFT` | `ACTIVE` | `OUT_OF_STOCK`), `isFinalSale`, `category`, `isPre`, `inventoryMode` (`VARCHAR(16) NOT NULL DEFAULT 'LEGACY'`, `CHECK ("inventoryMode" IN ('LEGACY', 'VARIANT'))`), `imageMode` (`VARCHAR(16) NOT NULL DEFAULT 'LEGACY'`, `CHECK ("imageMode" IN ('LEGACY', 'MANAGED'))`), `imgs` (`VARCHAR(255)[]`), `facets` (`JSONB`), and dual-named rating stats normalized in `Product.prototype.toJSON` (plus `images` serialized via `serializeProductImage` when included on seller routes).
+- **`ProductImage` (`product_images`)**:
+  - `id` (`UUID PK`), `uploadedBy` (`UUID NOT NULL`, FK → `users.id ON UPDATE CASCADE ON DELETE RESTRICT`), `productId` (`UUID NULL`, FK → `products.id ON UPDATE CASCADE ON DELETE SET NULL` to preserve provider cleanup metadata after product deletion), `sortOrder` (`INTEGER NULL`, `>= 0`), `assetId` (`VARCHAR(128) NULL UNIQUE`), `publicId` (`VARCHAR(255) NOT NULL UNIQUE`), `secureUrl` (`VARCHAR(512) NULL`), `version` (`VARCHAR(64) NULL`), `format` (`VARCHAR(16) NULL`), `width` (`INTEGER NULL > 0`), `height` (`INTEGER NULL > 0`), `bytes` (`INTEGER NULL >= 0`), `state` (`UPLOADING` | `READY` | `ATTACHED` | `DELETE_PENDING` | `DELETED`), `deleteAttempts`, `lastDeleteError`, `deleteRequestedAt`, `deletedAt`, `createdAt`, `updatedAt`.
+  - DB constraints: `CHECK` invariants requiring `productId`, `sortOrder`, `assetId`, and `secureUrl` when `ATTACHED`, requiring `productId IS NULL`, `sortOrder IS NULL`, `assetId`, and `secureUrl` when `READY`, and partial unique index `product_images_product_sort_order_uidx` on `("productId", "sortOrder") WHERE "state" = 'ATTACHED' AND "productId" IS NOT NULL`.
 - **`ProductVariant` (`product_variants`)**:
   - `id` (`UUID PK`), `productId` (`UUID NOT NULL`, FK → `products.id ON UPDATE CASCADE ON DELETE RESTRICT`), `sku` (`VARCHAR(64) NOT NULL UNIQUE`), `attributes` (`JSONB NOT NULL DEFAULT '{}'::jsonb`, `CHECK (jsonb_typeof(attributes) = 'object')`), `combinationKey` (`VARCHAR(512) NOT NULL`), `price` (`NUMERIC(10,2) NOT NULL`, `CHECK (price > 0)`), `stock` (`INTEGER NOT NULL DEFAULT 0`, `CHECK (stock >= 0)`), `isActive` (`BOOLEAN NOT NULL DEFAULT true`), `createdAt`, `updatedAt`.
   - Unique constraints: `product_variants_sku_key` (`sku`) and `product_variants_product_id_combination_key_key` (`"productId", "combinationKey"`). The composite constraint's leading `"productId"` index also serves parent-to-variant lookups without a redundant separate index.
@@ -98,12 +103,38 @@ All product routes live under `/products`:
 
 ### 2.6 Migration & Recovery Workflow (`backend/src/migrations/`)
 
-- Tracked via PostgreSQL `"SequelizeMeta"` table and serialized using `pg_advisory_lock(63918274)`.
+- Tracked via PostgreSQL `"SequelizeMeta"` table and serialized using `pg_advisory_lock(63918274)` on a pinned Sequelize pool connection (`connectionManager.getConnection` / `releaseConnection`, destroying the connection if unlock fails so no session lock leaks back into the pool).
 - Commands: `cd backend && npm run migrate` (apply pending migrations), `cd backend && npm run migrate:status` (inspect applied/pending).
-- Steps: `202612030001_initial_legacy_schema_baseline.js` (idempotent legacy table baseline) and `202612030002_phase1_product_variants_and_seller_approval.js` (adds `users` seller-approval columns, `products.inventoryMode` + index, `product_variants` table + constraints, and upgrades `order_items`/`cart_items`/`reviews` product FKs to `ON DELETE RESTRICT`).
+- Steps:
+  1. `202612030001_initial_legacy_schema_baseline.js` (idempotent legacy table baseline).
+  2. `202612030002_phase1_product_variants_and_seller_approval.js` (adds `users` seller-approval columns, `products.inventoryMode` + index, `product_variants` table + constraints, and upgrades `order_items`/`cart_items`/`reviews` product FKs to `ON DELETE RESTRICT`).
+  3. `202612030003_phase2_product_images.js` (adds `products.imageMode` + `CHECK` constraint, creates `product_images` table with lifecycle/ownership constraints, partial unique gallery-ordering index, and cleanup/quota indexes).
 - Automatic destructive `down` migrations are intentionally omitted; recovery requires a verified PostgreSQL backup (`pg_dump`) restore.
 
-### 2.7 Other Backend & Frontend Flows
+### 2.7 Cloudinary Image Infrastructure (Phase 2)
+
+- **Configuration (`backend/src/config/cloudinary.js` & `backend/src/constants/mediaConstants.js`):**
+  - Uses `cloudinary` `v2` SDK configured strictly from backend environment variables (`CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`), with optional overrides for `CLOUDINARY_FOLDER_ROOT`, `CLOUDINARY_ENV_NAMESPACE` (`dev` | `test` | `prod`), upload/destroy timeouts, and free-tier quotas.
+  - Absent or invalid credentials disable only media operations (`503 Service Unavailable`) without blocking server boot or unrelated routes. Credentials are never exposed to `VITE_*`, responses, or logs (`sanitizeProviderError`).
+- **Server-Mediated Upload, Validation & Normalization (`uploadMiddleware.js`, `imageValidationService.js`, `mediaService.js`):**
+  - Express global JSON/URL-encoded `100kb` limits remain unchanged. `POST /media/products/upload` runs `protect` → `requireInternalSeller` → `mediaUploadLimiter` → scoped `multer` memory buffer (`5 MiB`, `1` file under field `image`, `fields: 0`).
+  - `validateAndNormalizeProductImage` inspects magic bytes (`JPEG`, `PNG`, `WebP` only; rejects `SVG`, `HTML`, `PDF`, `GIF`, `EXE`, `video`, MIME/extension spoofing), enforces `24 MP` max decoded area (`10,000px` max input edge), rejects animated images (`pages > 1`), applies EXIF orientation (`.rotate()`), strips EXIF/GPS/XMP metadata, downscales proportionally to max `2400px` without upscaling, re-encodes, and verifies the processed output before any Cloudinary upload.
+  - Processing runs under a bounded in-process concurrency guard (`MAX_CONCURRENT_UPLOADS = 4`) and PostgreSQL-locked per-seller/global quotas (`MAX_UNATTACHED_IMAGES_PER_SELLER = 30`, `DAILY_UPLOAD_COUNT_LIMIT = 200`, `DAILY_UPLOAD_BYTE_BUDGET = 250 MiB`).
+- **Lifecycle, Cross-System Recovery & Cleanup (`mediaService.js`, `scripts/cleanup-media.js`):**
+  - Durable `UPLOADING` intent (`publicId = coloured-corners/<env>/products/<uuid>`) is committed before calling Cloudinary `upload_stream` (`overwrite: false`, `unique_filename: false`), transitioning to `READY` on DB persistence, or `DELETE_PENDING` on timeout/failure (with immediate compensating destroy attempted on post-upload DB failure).
+  - Association via `POST /products` or `PUT /products/:id` (`imageAssetIds: [uuid, ...]`) locks `Product` → `ProductVariant` → `ProductImage` (sorted by `id ASC`), enforces `uploadedBy === sellerId` (`404` on foreign/missing), writes `sortOrder` (`0..9`), derives canonical `Product.imgs` URLs (`<= 255` chars), and sets `Product.imageMode = 'MANAGED'`.
+  - Removing an image or deleting an eligible `DRAFT` product transitions detached `ProductImage` rows to `DELETE_PENDING` (`productId = NULL`) inside the DB transaction and only invokes Cloudinary `destroy` after commit and reference re-verification across `product_images` and `products.imgs`. Unpublishing to `DRAFT` preserves images.
+  - Legacy products with unmanaged `imgs` reject implicit `imageAssetIds` overwrites (`409`) unless `retainLegacyImgs` (`true` to preserve alongside managed images, `false` to replace) is explicitly provided. Managed products reject raw `imgs` mutations (`409`).
+  - `npm run media:cleanup [-- --dry-run] [--limit N]` reconciles stale `UPLOADING`, expired unattached `READY` (`> 24h`), and retryable `DELETE_PENDING` records strictly within the current environment namespace.
+  - **Privacy Note:** Draft product records remain private in PostgreSQL (`GET /products` / `GET /products/:id` exclude `DRAFT` and `VARIANT`), while standard storefront CDN URLs on Cloudinary are public delivery URLs and are not intended for confidential/private documents.
+- **Media API Endpoints (`/media`):**
+  - `POST /media/products/upload` (`201`): multipart field `image` → returns `{ id, productId, secureUrl, deliveryUrls, format, width, height, bytes, state, sortOrder, createdAt, updatedAt }`.
+  - `GET /media/products/:imageId` (`200`): returns caller-owned non-deleted image metadata (`400` bad UUID, `404` missing/foreign).
+  - `DELETE /media/products/:imageId` (`200`): discards an eligible unattached `READY` / `DELETE_PENDING` image (`409` if `ATTACHED` or `UPLOADING`, `404` if missing/foreign).
+- **Optimized Delivery Profiles (`backend/src/utils/mediaDelivery.js`, `frontend/src/utils/mediaDelivery.js`):**
+  - Five finite `c_limit,f_auto,q_auto` profiles (`INVENTORY_THUMBNAIL`: `w_200`, `GALLERY_THUMBNAIL`: `w_300`, `CATALOGUE_CARD`: `w_600`, `MAIN_PRODUCT`: `w_1200`, `ZOOM`: `w_2000`) applied only to trusted `https://res.cloudinary.com/.../image/upload/.../coloured-corners/...` URLs; external and relative URLs pass through unchanged. Currently integrated into `ProductCard.jsx`, `ProductDetail.jsx`, and `CartSidebar.jsx`.
+
+### 2.8 Other Backend & Frontend Flows
 
 - **Checkout, Payment & Atomic Inventory (`paymentController.js`, `inventoryService.js`):** `initiateCheckout` validates non-empty `cartItems`, UUIDs, positive integer `qty`, cumulative per-product stock, `inventoryMode === 'LEGACY'`, and `status === 'ACTIVE'`, using integer paise totals. `verifyPayment` validates Razorpay HMAC-SHA256 via `crypto.timingSafeEqual` and runs `deductStockAtomically` (explicit `sequelize.transaction()`, sorted `productId` `LOCK.UPDATE`, preserving `DRAFT` status if unpublished mid-checkout while completing already-captured legacy orders when stock permits).
 - **Order Fulfillment FSM (`orderController.js`):** Enforces `requireInternalSeller` on `/orders/seller` and `/orders/:id/status`; preserves FSM transitions and seller item filtering.

@@ -1,6 +1,7 @@
 const { Op } = require('sequelize');
-const { sequelize, Product, ProductVariant } = require('../models');
+const { sequelize, Product, ProductVariant, ProductImage } = require('../models');
 const { INVENTORY_MODES } = require('../constants/productConstants');
+const { IMAGE_STATES } = require('../constants/mediaConstants');
 const { isValidUuid } = require('../validators/productValidator');
 const productService = require('../services/productService');
 
@@ -78,11 +79,19 @@ exports.getSellerInventory = async (req, res) => {
           as: 'variants',
           required: false,
         },
+        {
+          model: ProductImage,
+          as: 'images',
+          where: { state: IMAGE_STATES.ATTACHED },
+          required: false,
+        },
       ],
       order: [
         ['createdAt', 'DESC'],
         [{ model: ProductVariant, as: 'variants' }, 'createdAt', 'ASC'],
         [{ model: ProductVariant, as: 'variants' }, 'id', 'ASC'],
+        [{ model: ProductImage, as: 'images' }, 'sortOrder', 'ASC'],
+        [{ model: ProductImage, as: 'images' }, 'id', 'ASC'],
       ],
     });
 

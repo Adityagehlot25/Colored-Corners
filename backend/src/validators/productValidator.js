@@ -20,6 +20,8 @@ const {
   MAX_PG_INT,
   MAX_DECIMAL_PAISE,
 } = require('../constants/productConstants');
+const { IMAGE_MODES } = require('../constants/mediaConstants');
+const { isTrustedManagedCloudinaryUrl } = require('../utils/mediaDelivery');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DECIMAL_MONEY_REGEX = /^\d{1,8}(?:\.\d{1,2})?$/;
@@ -34,6 +36,7 @@ const CREATE_PRODUCT_ALLOWED_FIELDS = Object.freeze([
   'category',
   'status',
   'imgs',
+  'imageAssetIds',
   'facets',
   'isFinalSale',
   'isPre',
@@ -56,6 +59,8 @@ const UPDATE_VARIANT_MANAGED_ALLOWED_FIELDS = Object.freeze([
   'desc',
   'category',
   'imgs',
+  'imageAssetIds',
+  'retainLegacyImgs',
   'facets',
   'isFinalSale',
   'isPre',
@@ -85,6 +90,8 @@ const UPDATE_LEGACY_ALLOWED_FIELDS = Object.freeze([
   'isPre',
   'isFinalSale',
   'imgs',
+  'imageAssetIds',
+  'retainLegacyImgs',
   'facets',
   'expectedUpdatedAt',
 ]);
@@ -456,9 +463,92 @@ function validateImagesArray(imgs) {
         message: `Each image must be a valid HTTP(S) URL or safe relative path up to ${MAX_IMAGE_URL_LENGTH} characters.`,
       };
     }
-    normalized.push(item.trim());
+    const trimmed = item.trim();
+    if (isTrustedManagedCloudinaryUrl(trimmed)) {
+      return {
+        ok: false,
+        message: 'Managed Cloudinary image URLs must be associated using imageAssetIds rather than raw imgs.',
+      };
+    }
+    normalized.push(trimmed);
   }
   return { ok: true, value: normalized };
+}
+
+function validateImageAssetIds(imageAssetIds) {
+  if (!Array.isArray(imageAssetIds)) {
+    return { ok: false, message: 'imageAssetIds must be an array of image UUIDs.' };
+  }
+  if (imageAssetIds.length > MAX_IMAGES_PER_PRODUCT) {
+    return { ok: false, message: `A product cannot have more than ${MAX_IMAGES_PER_PRODUCT} images.` };
+  }
+
+  const normalized = [];
+  const seen = new Set();
+  for (const rawId of imageAssetIds) {
+    if (!isValidUuid(rawId)) {
+      return { ok: false, message: `Invalid image asset UUID "${String(rawId)}".` };
+    }
+    const id = rawId.toLowerCase();
+    if (seen.has(id)) {
+      return { ok: false, message: `Duplicate image asset UUID "${id}" is not allowed in the same gallery.` };
+    }
+    seen.add(id);
+    normalized.push(id);
+  }
+
+  return { ok: true, value: normalized };
+}
+
+function validateProductImageUpdateFields(body, existingProduct) {
+  if (body.imgs !== undefined && body.imageAssetIds !== undefined) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Ambiguous request: do not provide both imgs and imageAssetIds in the same request.',
+    };
+  }
+
+  let retainLegacyImgs;
+  if (body.retainLegacyImgs !== undefined) {
+    const retainRes = validateBooleanField(body.retainLegacyImgs, 'retainLegacyImgs');
+    if (!retainRes.ok) {
+      return { ok: false, status: 400, message: retainRes.message };
+    }
+    if (body.imageAssetIds === undefined) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'retainLegacyImgs can only be used together with imageAssetIds.',
+      };
+    }
+    retainLegacyImgs = retainRes.value;
+  }
+
+  if (body.imgs !== undefined) {
+    if (existingProduct && existingProduct.imageMode === IMAGE_MODES.MANAGED) {
+      return {
+        ok: false,
+        status: 409,
+        message: 'This product uses managed Cloudinary images. Use imageAssetIds to add, reorder, replace, or remove images.',
+      };
+    }
+    const imgsRes = validateImagesArray(body.imgs);
+    if (!imgsRes.ok) {
+      return { ok: false, status: 400, message: imgsRes.message };
+    }
+    return { ok: true, imgs: imgsRes.value };
+  }
+
+  if (body.imageAssetIds !== undefined) {
+    const assetRes = validateImageAssetIds(body.imageAssetIds);
+    if (!assetRes.ok) {
+      return { ok: false, status: 400, message: assetRes.message };
+    }
+    return { ok: true, imageAssetIds: assetRes.value, retainLegacyImgs };
+  }
+
+  return { ok: true };
 }
 
 function validateFacetValue(val, { allowNullDelete = false } = {}) {
@@ -624,8 +714,23 @@ function validateCreateProductPayload(rawBody) {
     isFinalSale = finalSaleRes.value;
   }
 
+  if (body.imgs !== undefined && body.imageAssetIds !== undefined) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Ambiguous request: do not provide both imgs and imageAssetIds in the same request.',
+    };
+  }
+
   const imgsRes = validateImagesArray(body.imgs);
   if (!imgsRes.ok) return { ok: false, status: 400, message: imgsRes.message };
+
+  let imageAssetIds;
+  if (body.imageAssetIds !== undefined) {
+    const assetRes = validateImageAssetIds(body.imageAssetIds);
+    if (!assetRes.ok) return { ok: false, status: 400, message: assetRes.message };
+    imageAssetIds = assetRes.value;
+  }
 
   const facetsRes = validateFacetsObject(body.facets);
   if (!facetsRes.ok) return { ok: false, status: 400, message: facetsRes.message };
@@ -767,6 +872,7 @@ function validateCreateProductPayload(rawBody) {
       isPre: false,
       isFinalSale,
       imgs: imgsRes.value,
+      imageAssetIds,
       facets: facetsRes.value,
       variants: normalizedVariants,
     },
@@ -808,10 +914,16 @@ function validateUpdateVariantManagedProductPayload(rawBody, existingProduct) {
     parentUpdates.category = catRes.value;
   }
 
-  if (body.imgs !== undefined) {
-    const imgsRes = validateImagesArray(body.imgs);
-    if (!imgsRes.ok) return { ok: false, status: 400, message: imgsRes.message };
-    parentUpdates.imgs = imgsRes.value;
+  const imgUpdateRes = validateProductImageUpdateFields(body, existingProduct);
+  if (!imgUpdateRes.ok) {
+    return { ok: false, status: imgUpdateRes.status, message: imgUpdateRes.message };
+  }
+  if (imgUpdateRes.imgs !== undefined) {
+    parentUpdates.imgs = imgUpdateRes.imgs;
+  }
+  if (imgUpdateRes.imageAssetIds !== undefined) {
+    parentUpdates.imageAssetIds = imgUpdateRes.imageAssetIds;
+    parentUpdates.retainLegacyImgs = imgUpdateRes.retainLegacyImgs;
   }
 
   if (body.facets !== undefined) {
@@ -1077,10 +1189,16 @@ function validateUpdateLegacyProductPayload(rawBody, existingProduct) {
     updates.isFinalSale = finalSaleRes.value;
   }
 
-  if (body.imgs !== undefined) {
-    const imgsRes = validateImagesArray(body.imgs);
-    if (!imgsRes.ok) return { ok: false, status: 400, message: imgsRes.message };
-    updates.imgs = imgsRes.value;
+  const imgUpdateRes = validateProductImageUpdateFields(body, existingProduct);
+  if (!imgUpdateRes.ok) {
+    return { ok: false, status: imgUpdateRes.status, message: imgUpdateRes.message };
+  }
+  if (imgUpdateRes.imgs !== undefined) {
+    updates.imgs = imgUpdateRes.imgs;
+  }
+  if (imgUpdateRes.imageAssetIds !== undefined) {
+    updates.imageAssetIds = imgUpdateRes.imageAssetIds;
+    updates.retainLegacyImgs = imgUpdateRes.retainLegacyImgs;
   }
 
   if (body.facets !== undefined) {
@@ -1144,6 +1262,7 @@ module.exports = {
   validateProductDesc,
   isValidImageUrl,
   validateImagesArray,
+  validateImageAssetIds,
   validateFacetsObject,
   validatePublishEligibility,
   validateCreateProductPayload,
