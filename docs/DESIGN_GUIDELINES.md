@@ -40,6 +40,12 @@ Coloured Corners uses a **Warm Boutique Cream** aesthetic:
 - **Product Card (`ProductCard.jsx`):** Fixed `300px × 463px` vertical card (`300px × 300px` `rounded-[12px]` image container + `147px` details + `51px` CTA that morphs smoothly between `Add to Cart` and `- qty +` stepper).
 - **Slide-Over Cart (`CartSidebar.jsx`):** Right-anchored `max-w-[420px]` drawer (`z-50`) with `backdrop-blur-xs` overlay, `Escape` key close, and body scroll lock.
 - **Currency Formatting:** Indian Rupees formatted via `₹{Number(price).toLocaleString('en-IN')}`.
+- **Shared Footer (`Footer.jsx`):**
+  - **Container & Surface:** Full-width `#FFF9EE` outer wrapper with a top-masked `24px × 24px` boutique dot-grid backdrop (`pt-16 sm:pt-20 px-3 sm:px-4 pb-3 sm:pb-4`), enclosing a `max-w-[1280px]` `#5C5140` (`--Primary---Brown`) card (`rounded-[20px]`, `pt-9 pb-7 px-6 sm:px-10 lg:px-8 xl:px-14`).
+  - **Desktop 3-Region Grid (`>= 1024px` / `lg:`):** `grid-cols-[1fr_auto_1fr]` (`lg:gap-6 xl:gap-10`, `items-stretch`) separating Left (nav + social icons), Center (reserved `w-[235px] xl:w-[270px]` logo slot), and Right (subscription form + contact section).
+  - **Central Bleeding Logo (`Logo.svg`):** Participates horizontally via the reserved center track while positioned flush at the card's bottom edge (`-bottom-7`), allowing the upper vine and flower to extend into the top cream dot-grid area without colliding with adjacent text.
+  - **Footer Typography & Bottom Alignment:** Left nav headings (`Shop`, `Help`, `About`) and `Subscribe for latest Products` explicitly use `font-inter text-[14px] font-semibold` (title-case, overriding global `h4` Instrument Serif); nav links explicitly apply `font-inter text-[14px] leading-[1.5] whitespace-nowrap` (overriding global `a` `16px`). Left and right columns use `flex-col justify-between` so bottom-left social icons (`Instagram`, `LinkedIn`, `WhatsApp`) align horizontally with bottom-right `Say hi` and `hello@colouredcorners.com` (`font-instrument text-[22px] lg:text-[24px]`).
+  - **Responsive Behavior:** `md:` (`768px–1023px`) renders a 2-column grid without the central logo; `< 768px` stacks into a single column with no horizontal overflow.
 
 ---
 

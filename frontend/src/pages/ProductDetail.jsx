@@ -4,10 +4,13 @@ import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import SizeSelector from '../components/SizeSelector';
+import StarRating from '../components/StarRating';
+import ProductReviews from '../components/ProductReviews';
 import { useCart } from '../context/CartContext';
-import toast from 'react-hot-toast';
+import { isProductReviewsEnabled } from '../config/featureFlags';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
+const reviewsEnabled = isProductReviewsEnabled();
 
 // Default mockup variant colors & sizes for Beddings if not provided by backend
 const DEFAULT_BEDDINGS_COLORS = [
@@ -49,12 +52,16 @@ export default function ProductDetail() {
   // Local quantity fallback
   const [localQty, setLocalQty] = useState(0);
 
-  // Reviews States
-  const [reviews, setReviews] = useState([]);
-  const [visibleCount, setVisibleCount] = useState(3);
-  const [newRating, setNewRating] = useState(5);
-  const [newComment, setNewComment] = useState('');
-  const [submittingReview, setSubmittingReview] = useState(false);
+  // Live product stats (averageRating & totalReviews)
+  const [productStats, setProductStats] = useState({
+    averageRating: 0,
+    totalReviews: 0,
+  });
+
+  // Always reset scroll to the very top when navigating to a product
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [id]);
 
   // 1. Fetch Product by ID
   useEffect(() => {
@@ -68,6 +75,21 @@ export default function ProductDetail() {
           setProduct(data);
           const firstImg = data.imgs?.[0] || data.image || '';
           setSelectedImage(firstImg);
+
+          // Initialize ratings stats
+          if (reviewsEnabled) {
+            const avg = data.averageRating !== undefined && data.averageRating !== null
+              ? Number(data.averageRating)
+              : data.average_rating !== undefined && data.average_rating !== null
+                ? Number(data.average_rating)
+                : 0;
+            const count = data.totalReviews !== undefined && data.totalReviews !== null
+              ? Number(data.totalReviews)
+              : data.review_count !== undefined && data.review_count !== null
+                ? Number(data.review_count)
+                : 0;
+            setProductStats({ averageRating: avg, totalReviews: count });
+          }
 
           // Initialize color
           const colors = data.colors || data.facets?.colors || (data.category === 'Beddings' ? DEFAULT_BEDDINGS_COLORS : null);
@@ -96,31 +118,6 @@ export default function ProductDetail() {
 
     if (id) {
       fetchProduct();
-    }
-
-    return () => {
-      ignore = true;
-    };
-  }, [id]);
-
-  // 2. Fetch Reviews
-  useEffect(() => {
-    let ignore = false;
-    const fetchReviews = async () => {
-      try {
-        const res = await axios.get(`${backendUrl}/reviews/${id}`);
-        if (!ignore) {
-          setReviews(res.data || []);
-        }
-      } catch (err) {
-        if (!ignore) {
-          console.error('Error fetching reviews:', err);
-        }
-      }
-    };
-
-    if (id) {
-      fetchReviews();
     }
 
     return () => {
@@ -187,58 +184,6 @@ export default function ProductDetail() {
     }
   };
 
-  // Review submission
-  const submitReview = async () => {
-    if (newRating < 1 || newRating > 5) {
-      toast.error('Please select a rating between 1 and 5');
-      return;
-    }
-
-    setSubmittingReview(true);
-    try {
-      await axios.post(
-        `${backendUrl}/reviews/${id}/add`,
-        {
-          rating: newRating,
-          comment: newComment || null,
-        },
-        {
-          headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
-        }
-      );
-      toast.success('Review submitted successfully!');
-      setNewRating(5);
-      setNewComment('');
-
-      const res = await axios.get(`${backendUrl}/reviews/${id}`);
-      setReviews(res.data || []);
-    } catch (err) {
-      toast.error(err.response?.data?.message || 'Failed to submit review');
-    } finally {
-      setSubmittingReview(false);
-    }
-  };
-
-  // Helper for star rating icons
-  const renderStarIcons = (filledCount, max = 5) => {
-    return (
-      <div className="flex items-center gap-[4px]" aria-label={`${filledCount} out of ${max} stars`}>
-        {Array.from({ length: max }).map((_, i) => (
-          <svg
-            key={i}
-            width="18"
-            height="18"
-            viewBox="0 0 24 24"
-            fill={i < filledCount ? '#F0B550' : '#CBCBCB'}
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" />
-          </svg>
-        ))}
-      </div>
-    );
-  };
-
   // Loading State
   if (loading) {
     return (
@@ -251,7 +196,7 @@ export default function ProductDetail() {
             <div className="flex-1 flex flex-col gap-6 w-full animate-pulse">
               <div className="h-6 w-24 rounded-full bg-[#DBD0BC]/40" />
               <div className="h-9 w-3/4 bg-[#DBD0BC]/40 rounded" />
-              <div className="h-5 w-32 bg-[#DBD0BC]/30 rounded" />
+              {reviewsEnabled && <div className="h-5 w-32 bg-[#DBD0BC]/30 rounded" />}
               <div className="h-8 w-28 bg-[#DBD0BC]/40 rounded mt-4" />
               <div className="space-y-3 mt-4">
                 <div className="h-4 w-full bg-[#DBD0BC]/30 rounded" />
@@ -297,13 +242,6 @@ export default function ProductDetail() {
 
   // Size options
   const availableSizes = product.sizes || product.facets?.sizes || (product.category === 'Beddings' ? DEFAULT_BEDDINGS_SIZES : null);
-
-  // Rating calculation
-  const ratingValue = product.averageRating !== undefined && product.averageRating !== null
-    ? Math.round(Number(product.averageRating))
-    : product.rating !== undefined && product.rating !== null
-      ? Math.round(Number(product.rating))
-      : 0;
 
   return (
     <div className="min-h-screen bg-[#FFF9EE] text-[#222222] font-sans flex flex-col">
@@ -419,14 +357,37 @@ export default function ProductDetail() {
                 </h1>
 
                 {/* Ratings Row */}
-                <div className="flex items-center gap-2">
-                  {renderStarIcons(ratingValue)}
-                  {product.totalReviews > 0 && (
-                    <span className="font-['Inter_Display','Inter',sans-serif] text-[14px] text-[rgba(0,0,0,0.54)]">
-                      ({product.totalReviews} {product.totalReviews === 1 ? 'review' : 'reviews'})
-                    </span>
-                  )}
-                </div>
+                {reviewsEnabled && (
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <StarRating
+                      rating={productStats.averageRating}
+                      size={18}
+                    />
+                    {productStats.totalReviews > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById('product-reviews-section');
+                          if (el) el.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                        className="font-['Inter_Display','Inter',sans-serif] text-[14px] text-[rgba(0,0,0,0.65)] hover:text-[#5C5140] hover:underline transition-colors cursor-pointer"
+                      >
+                        {productStats.averageRating.toFixed(1)} ({productStats.totalReviews} {productStats.totalReviews === 1 ? 'review' : 'reviews'})
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const el = document.getElementById('product-reviews-section');
+                          if (el) el.scrollIntoView({ behavior: 'smooth' });
+                        }}
+                        className="font-['Inter_Display','Inter',sans-serif] text-[14px] text-[rgba(0,0,0,0.54)] hover:text-[#5C5140] hover:underline transition-colors cursor-pointer"
+                      >
+                        No reviews yet
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Product Description */}
@@ -578,115 +539,20 @@ export default function ProductDetail() {
       </main>
 
       {/* Customer Reviews Section */}
-      <section className="max-w-[1280px] w-full mx-auto px-4 xl:px-0 mb-[100px]">
-        <div className="bg-white/60 p-8 sm:p-10 rounded-[16px] border border-[#DBD0BC]">
-          <h2 className="text-[24px] font-serif font-bold text-[#222222] mb-6">
-            Customer Reviews
-          </h2>
-
-          {/* Share Review Form */}
-          <div className="mb-10 bg-[#FFF9EE] p-6 rounded-[12px] border border-[#DBD0BC]">
-            <h3 className="text-[16px] font-semibold text-[#222222] mb-4">
-              Share Your Experience
-            </h3>
-
-            {/* Rating selector */}
-            <div className="mb-4">
-              <label className="block text-[14px] text-[rgba(0,0,0,0.54)] mb-2">
-                Your Rating
-              </label>
-              <div className="flex gap-1">
-                {[1, 2, 3, 4, 5].map((star) => (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => setNewRating(star)}
-                    className="p-0 bg-transparent border-none cursor-pointer hover:scale-110 transition-transform"
-                  >
-                    <svg
-                      width="24"
-                      height="24"
-                      viewBox="0 0 24 24"
-                      fill={star <= newRating ? '#F0B550' : '#CBCBCB'}
-                      xmlns="http://www.w3.org/2000/svg"
-                    >
-                      <path d="M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26L12 2Z" />
-                    </svg>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Comment input */}
-            <div className="mb-4">
-              <label className="block text-[14px] text-[rgba(0,0,0,0.54)] mb-2">
-                Comment (Optional)
-              </label>
-              <textarea
-                value={newComment}
-                onChange={(e) => setNewComment(e.target.value)}
-                placeholder="Share your thoughts about this product..."
-                className="w-full bg-[#FDFBF7] border border-[#DBD0BC] rounded-[8px] p-3 text-[#222222] placeholder-gray-400 focus:outline-none focus:border-[#5C5140] resize-none text-[15px]"
-                rows="4"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={submitReview}
-              disabled={submittingReview}
-              className="bg-[#5C5140] text-white px-6 py-2.5 rounded-[8px] font-medium text-[15px] hover:bg-[#4E4435] transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-            >
-              {submittingReview ? 'Submitting...' : 'Submit Review'}
-            </button>
-          </div>
-
-          {/* Reviews List */}
-          <div className="space-y-4">
-            {reviews.length === 0 ? (
-              <p className="text-[rgba(0,0,0,0.54)] text-center py-8 text-[15px]">
-                No reviews yet. Be the first to review!
-              </p>
-            ) : (
-              <>
-                {reviews.slice(0, visibleCount).map((review) => (
-                  <div
-                    key={review.id}
-                    className="bg-[#FFF9EE] p-5 rounded-[12px] border border-[#DBD0BC]"
-                  >
-                    <div className="flex justify-between items-start mb-2">
-                      <div>
-                        <p className="font-semibold text-[#222222] text-[15px]">
-                          {review.user?.firstName || 'Verified'} {review.user?.lastName || 'Buyer'}
-                        </p>
-                        <p className="text-[rgba(0,0,0,0.45)] text-[13px]">
-                          {new Date(review.createdAt).toLocaleDateString()}
-                        </p>
-                      </div>
-                      {renderStarIcons(review.rating)}
-                    </div>
-                    {review.comment && (
-                      <p className="text-[#3A332B] mt-2 text-[15px] leading-relaxed">
-                        {review.comment}
-                      </p>
-                    )}
-                  </div>
-                ))}
-
-                {reviews.length > visibleCount && (
-                  <button
-                    type="button"
-                    onClick={() => setVisibleCount((prev) => prev + 5)}
-                    className="w-full mt-4 py-3 text-[#5C5140] hover:text-[#222222] transition-colors border border-[#DBD0BC] rounded-[8px] hover:bg-[#DBD0BC]/20 font-medium text-[14px] cursor-pointer"
-                  >
-                    Show More ({reviews.length - visibleCount} remaining)
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </section>
+      {reviewsEnabled && (
+        <ProductReviews
+          productId={id}
+          productName={product.name}
+          initialAverageRating={productStats.averageRating}
+          initialReviewCount={productStats.totalReviews}
+          onStatsUpdate={(newStats) => {
+            setProductStats({
+              averageRating: Number(newStats.averageRating) || 0,
+              totalReviews: Number(newStats.totalReviews) || 0,
+            });
+          }}
+        />
+      )}
 
       <Footer />
     </div>

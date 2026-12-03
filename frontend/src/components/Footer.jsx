@@ -2,47 +2,90 @@ import { Link } from 'react-router-dom';
 
 export default function Footer() {
   return (
-    <footer className="w-full bg-[#FFF9EE] pt-14 px-3 sm:px-4 pb-3 sm:pb-4 mt-auto overflow-visible">
-      {/* Inner enclosed brown card container with rounded corners on all four sides */}
-      <div className="max-w-[1280px] mx-auto bg-[#3A332B] text-[#FFF9EE] rounded-[20px] relative overflow-visible pt-10 pb-8 px-6 sm:px-10 lg:px-14">
+    <footer className="w-full bg-[#FFF9EE] relative pt-16 sm:pt-20 px-3 sm:px-4 pb-3 sm:pb-4 mt-auto overflow-visible">
+      {/* Boutique dot-grid backdrop around the footer card */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          backgroundImage: 'radial-gradient(rgba(92, 80, 64, 0.22) 1.5px, transparent 1.5px)',
+          backgroundSize: '24px 24px',
+          maskImage: 'linear-gradient(180deg, transparent 0%, black 35%)',
+          WebkitMaskImage: 'linear-gradient(180deg, transparent 0%, black 35%)',
+        }}
+      />
 
-        {/* Center bleeding logo: Top vine & flower bleed into cream space above; COLOURED CORNERS base sits flush at bottom */}
-        <div className="hidden md:block absolute left-1/2 -translate-x-1/2 bottom-0 z-20 pointer-events-none w-[260px] lg:w-[290px]">
-          <img
-            src="/Logo.svg"
-            alt="Coloured Corners Brand Icon"
-            className="w-full h-auto object-contain select-none"
-          />
-        </div>
-
-        {/* Main Content Layout */}
-        <div className="flex flex-col md:flex-row justify-between items-start gap-10 lg:gap-16 relative z-10">
-          {/* Left Column: Link Groups + Social Icons pinned to bottom-left */}
-          <div className="flex flex-col justify-between gap-8 md:max-w-[420px] w-full">
+      {/* Inner enclosed earthy-brown card container with rounded corners on all four sides */}
+      <div className="relative z-10 max-w-[1280px] mx-auto bg-[#5C5140] text-[#FFF9EE] rounded-[20px] overflow-visible pt-9 pb-7 px-6 sm:px-10 lg:px-8 xl:px-14">
+        {/* Three-region desktop grid: Left (Nav + Socials) | Center (Reserved Logo) | Right (Subscribe + Contact) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-[1fr_auto_1fr] gap-10 md:gap-8 lg:gap-6 xl:gap-10 items-stretch">
+          {/* Left Region: Link Groups + Social Icons pinned to bottom-left */}
+          <div className="flex flex-col justify-between gap-8 min-w-0">
             {/* Nav Columns: Shop, Help, About */}
-            <div className="flex flex-wrap sm:flex-nowrap gap-8 sm:gap-12 lg:gap-16 text-[14px] leading-[150%]">
-              <div className="flex flex-col gap-3 min-w-[100px]">
-                <h4 className="font-semibold text-[#E6D3B3] mb-1 tracking-wider uppercase text-[12px]">Shop</h4>
-                <Link to="/dashboard?category=Tableware" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Tableware</Link>
-                <Link to="/dashboard?category=Bags+%26+Pouches" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Bags &amp; Pouches</Link>
-                <Link to="/dashboard?category=Beddings" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Beddings</Link>
+            <div className="flex flex-wrap sm:flex-nowrap gap-8 sm:gap-10 md:gap-6 lg:gap-4 xl:gap-10 items-start">
+              <div className="flex flex-col gap-2.5">
+                <h4 className="font-inter text-[14px] font-semibold leading-[1.4] tracking-[-0.01em] text-[#FFF9EE] mb-1">
+                  Shop
+                </h4>
+                <Link
+                  to="/dashboard?category=Tableware"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Tableware
+                </Link>
+                <Link
+                  to="/dashboard?category=Bags+%26+Pouches"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Bags &amp; Pouches
+                </Link>
+                <Link
+                  to="/dashboard?category=Beddings"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Beddings
+                </Link>
               </div>
 
-              <div className="flex flex-col gap-3 min-w-[120px]">
-                <h4 className="font-semibold text-[#E6D3B3] mb-1 tracking-wider uppercase text-[12px]">Help</h4>
-                <Link to="#" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Shipping &amp; Delivery</Link>
-                <Link to="#" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Returns &amp; Exchange</Link>
-                <Link to="#" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">FAQs</Link>
+              <div className="flex flex-col gap-2.5">
+                <h4 className="font-inter text-[14px] font-semibold leading-[1.4] tracking-[-0.01em] text-[#FFF9EE] mb-1">
+                  Help
+                </h4>
+                <Link
+                  to="#"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Shipping &amp; Delivery
+                </Link>
+                <Link
+                  to="#"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Returns &amp; Exchange
+                </Link>
+                <Link
+                  to="#"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  FAQs
+                </Link>
               </div>
 
-              <div className="flex flex-col gap-3 min-w-[90px]">
-                <h4 className="font-semibold text-[#E6D3B3] mb-1 tracking-wider uppercase text-[12px]">About</h4>
-                <Link to="#" className="opacity-80 hover:opacity-100 hover:text-[#E6D3B3] transition-colors">Our Story</Link>
+              <div className="flex flex-col gap-2.5">
+                <h4 className="font-inter text-[14px] font-semibold leading-[1.4] tracking-[-0.01em] text-[#FFF9EE] mb-1">
+                  About
+                </h4>
+                <Link
+                  to="#"
+                  className="font-inter text-[14px] leading-[1.5] tracking-[-0.01em] text-[#FFF9EE]/80 hover:text-[#E6D3B3] transition-colors whitespace-nowrap"
+                >
+                  Our Story
+                </Link>
               </div>
             </div>
 
             {/* Social Icons matching Figma (Instagram, LinkedIn, WhatsApp) */}
-            <div className="flex items-center gap-4 text-[#FFF9EE]/80 pt-2">
+            <div className="flex items-center gap-4 text-[#FFF9EE]/85 pt-2">
               <a href="https://instagram.com" target="_blank" rel="noopener noreferrer" aria-label="Instagram" className="hover:text-[#E6D3B3] transition-colors">
                 <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
                   <path d="M12 2.163c3.204 0 3.584.012 4.85.07 3.252.148 4.771 1.691 4.919 4.919.058 1.265.069 1.645.069 4.849 0 3.205-.012 3.584-.069 4.849-.149 3.225-1.664 4.771-4.919 4.919-1.266.058-1.644.07-4.85.07-3.204 0-3.584-.012-4.849-.07-3.26-.149-4.771-1.699-4.919-4.92-.058-1.265-.07-1.644-.07-4.849 0-3.204.013-3.583.07-4.849.149-3.227 1.664-4.771 4.919-4.919 1.266-.057 1.645-.069 4.849-.069zm0-2.163c-3.259 0-3.667.014-4.947.072-4.358.2-6.78 2.618-6.98 6.98-.059 1.281-.073 1.689-.073 4.948 0 3.259.014 3.668.072 4.948.2 4.358 2.618 6.78 6.98 6.98 1.281.058 1.689.072 4.948.072 3.259 0 3.668-.014 4.948-.072 4.354-.2 6.782-2.618 6.979-6.98.059-1.28.073-1.689.073-4.948 0-3.259-.014-3.667-.072-4.947-.196-4.354-2.617-6.78-6.979-6.98-1.281-.059-1.69-.073-4.949-.073zm0 5.838c-3.403 0-6.162 2.759-6.162 6.162s2.759 6.163 6.162 6.163 6.162-2.759 6.162-6.163c0-3.403-2.759-6.162-6.162-6.162zm0 10.162c-2.209 0-4-1.79-4-4 0-2.209 1.791-4 4-4s4 1.791 4 4c0 2.21-1.791 4-4 4zm6.406-11.845c-.796 0-1.441.645-1.441 1.44s.645 1.44 1.441 1.44c.795 0 1.439-.645 1.439-1.44s-.644-1.44-1.439-1.44z" />
@@ -61,27 +104,45 @@ export default function Footer() {
             </div>
           </div>
 
-          {/* Right Column: Subscribe Form + "Say hi" Email */}
-          <div className="flex flex-col gap-6 md:max-w-[340px] w-full">
+          {/* Center Reserved Region: Bleeding Logo (top vine/flower bleeds into cream above; wordmark sits flush at bottom) */}
+          <div className="hidden lg:block relative w-[235px] xl:w-[270px] shrink-0 self-stretch pointer-events-none">
+            <div className="absolute left-0 right-0 -bottom-7 z-20 flex justify-center">
+              <img
+                src="/Logo.svg"
+                alt="Coloured Corners Brand Icon"
+                className="w-full h-auto object-contain select-none"
+              />
+            </div>
+          </div>
+
+          {/* Right Region: Subscribe Form + "Say hi" Email pinned to bottom-right */}
+          <div className="flex flex-col justify-between gap-8 min-w-0 w-full lg:max-w-[320px] lg:justify-self-end">
             <div>
-              <h4 className="font-semibold text-[#E6D3B3] mb-3 text-[14px] tracking-wide">Subscribe for latest Products</h4>
+              <h4 className="font-inter text-[14px] font-semibold leading-[1.4] tracking-[-0.01em] text-[#FFF9EE] mb-3">
+                Subscribe for latest Products
+              </h4>
               <div className="flex flex-col gap-3 w-full">
                 <input
                   type="email"
                   placeholder="Enter Mail"
-                  className="w-full h-10 px-4 bg-white/10 rounded-lg border border-white/20 outline-none placeholder:text-white/40 text-[14px] focus:border-[#E6D3B3] transition-colors"
+                  className="w-full h-10 px-4 bg-[#FFF9EE]/15 rounded-lg border border-[#FFF9EE]/25 outline-none text-[#FFF9EE] placeholder:text-[#FFF9EE]/50 font-inter text-[14px] focus:border-[#E6D3B3] transition-colors"
                 />
-                <button className="px-6 h-9 bg-[#FFF9EE] text-[#3A332B] text-[14px] font-medium rounded-lg hover:bg-[#E6D3B3] transition-colors w-fit">
+                <button
+                  type="button"
+                  className="px-6 h-9 bg-[#FFF9EE] text-[#5C5140] font-inter text-[14px] font-medium rounded-lg hover:bg-[#E6D3B3] transition-colors w-fit cursor-pointer"
+                >
                   Subscribe
                 </button>
               </div>
             </div>
 
             <div>
-              <p className="text-[13px] opacity-80 mb-0.5">Say hi</p>
+              <p className="font-inter text-[13px] leading-[1.4] tracking-[-0.01em] text-[#FFF9EE]/80 mb-0.5">
+                Say hi
+              </p>
               <a
                 href="mailto:hello@colouredcorners.com"
-                className="font-serif text-[20px] lg:text-[22px] hover:text-[#E6D3B3] transition-colors"
+                className="font-instrument text-[22px] lg:text-[24px] leading-[1.2] tracking-[-0.01em] text-[#FFF9EE] hover:text-[#E6D3B3] transition-colors inline-block break-all sm:break-normal"
               >
                 hello@colouredcorners.com
               </a>

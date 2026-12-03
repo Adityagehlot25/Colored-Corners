@@ -72,10 +72,9 @@ Configured in `backend/src/config/database.js` (PostgreSQL dialect, pool `max: 5
    - `getSellerOrders` filters `PAID`, `PROCESSING`, `SHIPPED` orders to items belonging to `req.user.id` (unless `ADMIN`).
    - `updateStatus` enforces transitions: `PENDING → [PAID, CANCELLED]`, `PAID → [PROCESSING, SHIPPED, CANCELLED]`, `PROCESSING → [SHIPPED, CANCELLED]`, `SHIPPED → [DELIVERED, CANCELLED]`, with `DELIVERED` and `CANCELLED` terminal. Records `carrier` and `trackingId` on `SHIPPED`.
 
-4. **Product Reviews (`reviewController.js`):**
-   - Nested under `/products/:id/reviews` (and legacy `/reviews/:productId`).
-   - `getProductReviews` returns paginated reviews (`page`, `limit`, `sort`: `recent` | `highest` | `lowest`), rating distribution (`5..1`), `hasMore`, and `userReview` if authenticated.
-   - `addReview`, `updateReview`, `deleteReview` run inside Sequelize transactions, verify purchase status against paid orders (`checkVerifiedPurchase`), and atomically recalculate `Product` rating averages and counts (`recalculateProductRating`).
+4. **Product Reviews (`reviewController.js`, `featureFlagMiddleware.js`):**
+   - Nested under `/products/:id/reviews` (and legacy `/reviews/:productId`), both guarded by `requireProductReviewsEnabled` (`PRODUCT_REVIEWS_ENABLED`, defaulting to `false` and returning `404 Not Found` when disabled).
+   - When enabled, `getProductReviews` returns paginated reviews (`page`, `limit`, `sort`: `recent` | `highest` | `lowest`), rating distribution (`5..1`), `hasMore`, and `userReview` if authenticated, while `addReview`, `updateReview`, `deleteReview` run inside Sequelize transactions, verify purchase status against paid orders (`checkVerifiedPurchase`), and atomically recalculate `Product` rating averages and counts (`recalculateProductRating`).
 
 ---
 

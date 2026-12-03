@@ -6,7 +6,7 @@
 
 ## 1. Uncommitted Work to Finalize (Current Branch: `ui/catalogue_product`)
 
-- **Review & Rating System:** Review and commit the modified backend review system (`Review.js`, `Product.js`, `reviewController.js`, `productRoutes.js`, `reviewRoutes.js`) and frontend components (`ProductReviews.jsx`, `StarRating.jsx`, `ProductDetail.jsx`).
+- **Review & Rating System (Temporarily Disabled for Launch):** Review and commit the modified backend review system (`Review.js`, `Product.js`, `reviewController.js`, `productRoutes.js`, `reviewRoutes.js`, `featureFlagMiddleware.js`, `featureFlags.js`) and frontend components (`ProductReviews.jsx`, `StarRating.jsx`, `ProductDetail.jsx`, `featureFlags.js`). Public reviews are gated off by default for initial launch (`ADR-010`); post-launch reactivation is deferred under [BACKLOG.md CC-041](./BACKLOG.md#cc-041--reintroduce-product-reviews-and-customer-feedback-after-launch).
 - **Clean Up Untracked Root `src/`:** Confirm with project owner and remove stale `/src/` directory at the repository root.
 
 ---

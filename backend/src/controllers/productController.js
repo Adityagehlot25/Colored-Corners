@@ -37,10 +37,15 @@ exports.getAllProducts = async (req, res) => {
 // 2. PUBLIC: Get a single product by ID (For the Product Detail Page)
 exports.getProductById = async (req, res) => {
   try {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id);
+    if (!isUuid) {
+      return res.status(404).json({ message: 'Product not found.' });
+    }
     const product = await Product.findByPk(req.params.id);
     if (!product) return res.status(404).json({ message: 'Product not found.' });
     res.status(200).json(product);
   } catch (error) {
+    console.error('Error in getProductById:', error);
     res.status(500).json({ message: 'Failed to fetch product details.' });
   }
 };

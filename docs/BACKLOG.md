@@ -11,11 +11,11 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 ## Verification Baseline
 
-- **Verification Date:** `2026-12-01`
-- **Branch:** `ui/catalogue_product` (tracking `origin/ui/catalogue_product`)
-- **HEAD Commit:** `c8c71e6034a5022eb6df64dbaad28b174af3fb43` (*"docs: establish persistent AI project context"*)
-- **Local Working-Tree Scope:** Includes pre-existing uncommitted local changes (review system overhaul in `reviewController.js`, `Review.js`, `Product.js`, `models/index.js`, `productRoutes.js`, `reviewRoutes.js`, `ProductDetail.jsx`, `ProductReviews.jsx`, `StarRating.jsx`; UUID guard in `productController.js`; dev `globalLimiter` bump in `rateLimiter.js`; `ScrollToTop` in `App.jsx`; plus untracked `src/components/ProductReviews.jsx` and `StarRating.jsx`).
-- **Scope Note:** All 40 items (`CC-001`–`CC-040`) were reconciled against the current local working tree.
+- **Verification Date:** `2026-12-03`
+- **Branch:** `ui/catalogue_product` (ahead of `origin/ui/catalogue_product` by 1 commit)
+- **HEAD Commit:** `e6619846e403cf6df7378728d6c24a6d52e4e5f9` (*"added future improvement doc"*)
+- **Local Working-Tree Scope:** Includes pre-existing uncommitted local changes (review system overhaul in `reviewController.js`, `Review.js`, `Product.js`, `models/index.js`, `productRoutes.js`, `reviewRoutes.js`, `ProductDetail.jsx`, `ProductReviews.jsx`, `StarRating.jsx`; UUID guard in `productController.js`; dev `globalLimiter` bump in `rateLimiter.js`; `ScrollToTop` in `App.jsx`; plus untracked `src/components/ProductReviews.jsx` and `StarRating.jsx`) and the initial-launch feature-flag gating for reviews (`frontend/src/config/featureFlags.js`, `backend/src/config/featureFlags.js`, `backend/src/middlewares/featureFlagMiddleware.js`).
+- **Scope Note:** `CC-001`–`CC-040` reflect the repository baseline; `CC-041` captures the deferred post-launch reactivation of product reviews.
 
 ---
 
@@ -255,6 +255,13 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Severity:** P2 | **Benefit:** Medium (repeatable dev, start, lint, and CI verification) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
 - **Issue:** `backend/package.json` has no `scripts` block, and no CI workflow configuration exists in the repository.
 - **Files:** `backend/package.json`, `frontend/package.json`, `frontend/eslint.config.js`.
+
+#### CC-041 — Reintroduce Product Reviews and Customer Feedback After Launch
+- **Severity:** P2 | **Benefit:** High (authentic social proof and customer feedback once genuine orders accumulate) | **Effort:** S (basic flag reactivation; broader feedback workflows require separate estimation) | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
+- **Activation Milestone:** After initial launch and when genuine customer feedback is available.
+- **Scope & Distinction:** Product-level reactivation and post-launch review strategy per [DECISIONS.md ADR-010](./DECISIONS.md#adr-010-defer-public-product-reviews-and-ratings-for-initial-launch) — distinct from technical-debt entries `CC-014` (completed review implementation) and `CC-031` (dual-casing rating fields), which remain unaffected in their respective statuses.
+- **Future Considerations (Not Finalized Requirements):** Collecting feedback from genuine customers, encouraging verified-purchase reviews, defining moderation and publication policies, reintroducing ratings/review sections, hiding rating indicators on products without reviews, and evaluating post-purchase review requests (no arbitrary minimum review counts or publication thresholds are approved yet).
+- **Files:** `frontend/src/config/featureFlags.js`, `backend/src/config/featureFlags.js`, `backend/src/middlewares/featureFlagMiddleware.js`, `frontend/src/pages/ProductDetail.jsx`, `frontend/src/components/ProductReviews.jsx`, `backend/src/routes/productRoutes.js`, `backend/src/routes/reviewRoutes.js`.
 
 ---
 

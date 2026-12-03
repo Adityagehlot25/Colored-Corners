@@ -34,7 +34,23 @@ Before planning or implementing any substantial change:
 
 ---
 
-## 3. Documentation Maintenance
+## 3. Regression Prevention and Preservation of Approved Functionality
+
+1. Before changing existing code, inspect the current implementation, dependencies, relevant consumers and approved design.
+2. Preserve existing working functionality and visual behavior unless the task explicitly requests changes to them.
+3. Prefer narrowly scoped changes over global changes and unrelated refactoring.
+4. Before modifying shared components or global styles, identify their affected consumers.
+5. Capture appropriate behavioral or visual baselines before significant changes.
+6. Verify the requested change and relevant existing functionality after implementation.
+7. For UI changes, verify representative responsive viewport widths.
+8. Compare build and lint results against the pre-existing baseline where practical.
+9. Report newly introduced regressions separately from pre-existing issues.
+10. Never claim unexecuted verification.
+11. If preserving an existing feature conflicts with a new requirement, communicate the conflict rather than silently removing or changing that feature.
+
+---
+
+## 4. Documentation Maintenance
 
 After any meaningful implementation, bug fix, or architectural change:
 1. Update `docs/CURRENT_STATE.md` (feature status, resolved/new issues, build/lint/test status, git state if relevant).
@@ -44,7 +60,7 @@ After any meaningful implementation, bug fix, or architectural change:
 
 ---
 
-## 4. Required Completion Report
+## 5. Required Completion Report
 
 Every agent completing an implementation task must report:
 1. **Changed Files:** Exact paths of all created, modified, or deleted files.

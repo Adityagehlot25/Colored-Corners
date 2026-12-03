@@ -1,4 +1,13 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter as Router, Routes, Route, useLocation } from 'react-router-dom';
+
+function ScrollToTop() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [pathname]);
+  return null;
+}
 
 // Import all your page components
 import LandingPage from './pages/LandingPage';
@@ -26,6 +35,7 @@ import Profile from './pages/Profile';
 export default function App() {
   return (
     <Router>
+      <ScrollToTop />
       <CartProvider>
         <CartSidebar />
         {/* ✅ ADDED THIS BLOCK HERE */}

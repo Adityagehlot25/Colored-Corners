@@ -48,3 +48,13 @@
 - **Status:** Active (`frontend/src/index.css`)
 - **Decision:** Define typography scales (`Instrument Serif` + `Inter`), colors, and utility classes (`.bg-boutique-grid`, `.animate-marquee`) directly in CSS via Tailwind v4 `@theme`.
 - **Rationale:** **Inferred:** Replaces ad-hoc inline styles (`sharedStyles.js`) and earlier dark-mode pages with a cohesive warm-cream boutique aesthetic.
+
+## ADR-010: Defer Public Product Reviews and Ratings for Initial Launch
+- **Status:** Active (`frontend/src/config/featureFlags.js`, `backend/src/config/featureFlags.js`, `backend/src/middlewares/featureFlagMiddleware.js`)
+- **Decision:** Temporarily disable customer-facing product reviews, star ratings, and review API endpoints for the initial launch using simple configuration-based feature flags (`VITE_PRODUCT_REVIEWS_ENABLED` on frontend, `PRODUCT_REVIEWS_ENABLED` on backend), both defaulting strictly to `false` unless explicitly set to `"true"`.
+- **Rationale:** **Verified (Product Decision):** At initial launch without an established customer base, displaying empty stars, `0.0` ratings, `0` review counts, and empty customer review sections detracts from the intended premium boutique shopping experience. Temporarily disabling the completed system via configuration avoids misleading empty states without dismantling completed work.
+- **Preservation & Reactivation:**
+  - All existing review source code (`ProductReviews.jsx`, `StarRating.jsx`, `reviewController.js`, `reviewRoutes.js`, nested routes in `productRoutes.js`) and database models/columns/constraints (`Review.js`, `Product.js` rating columns, `models/index.js` associations) remain completely intact.
+  - When disabled, frontend review UI and API requests are skipped (`ProductDetail.jsx`, `ProductReviews.jsx`) and backend review routes (`/reviews/*`, `/products/:id/reviews*`) return `404 Not Found` via `requireProductReviewsEnabled`.
+  - Reactivating the full review experience requires enabling **both** `VITE_PRODUCT_REVIEWS_ENABLED=true` (with a frontend Vite rebuild) and `PRODUCT_REVIEWS_ENABLED=true` (with a backend server restart).
+  - Reintroduction of customer reviews and potential post-launch feedback workflows will be revisited once Coloured Corners begins receiving genuine customer feedback (tracked in [BACKLOG.md CC-041](./BACKLOG.md#cc-041--reintroduce-product-reviews-and-customer-feedback-after-launch)).

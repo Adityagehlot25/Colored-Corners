@@ -21,7 +21,7 @@ exports.checkoutLimiter = rateLimit({
 // 3. Global API Limiter: Prevents scraping and general DDoS
 exports.globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 150, // Allow 150 requests per 15 minutes per IP
+  max: process.env.NODE_ENV === 'production' ? 300 : 5000, // Dev-friendly limit (5000) prevents local testing lockouts
   message: { message: 'Too many requests from this IP. Please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,

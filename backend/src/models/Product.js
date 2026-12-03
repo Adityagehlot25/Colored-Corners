@@ -60,10 +60,18 @@ const Product = seq.define('Product', {
         defaultValue: {},
     },
     averageRating: {
-        type: DataTypes.DECIMAL(3, 2),
-        defaultValue: 0.00,
+        type: DataTypes.DECIMAL(3, 1),
+        defaultValue: 0.0,
     },
     totalReviews: {
+        type: DataTypes.INTEGER,
+        defaultValue: 0,
+    },
+    average_rating: {
+        type: DataTypes.DECIMAL(3, 1),
+        defaultValue: 0.0,
+    },
+    review_count: {
         type: DataTypes.INTEGER,
         defaultValue: 0,
     }
@@ -71,5 +79,24 @@ const Product = seq.define('Product', {
     timestamps: true,
     tableName: 'products',
 });
+
+Product.prototype.toJSON = function () {
+    const values = { ...this.get() };
+    const rawAvg = values.averageRating !== undefined && values.averageRating !== null 
+        ? values.averageRating 
+        : values.average_rating;
+    const avg = rawAvg !== undefined && rawAvg !== null ? parseFloat(Number(rawAvg).toFixed(1)) : 0.0;
+    
+    const rawCount = values.totalReviews !== undefined && values.totalReviews !== null 
+        ? values.totalReviews 
+        : values.review_count;
+    const count = rawCount !== undefined && rawCount !== null ? parseInt(rawCount, 10) : 0;
+    
+    values.averageRating = avg;
+    values.average_rating = avg;
+    values.totalReviews = count;
+    values.review_count = count;
+    return values;
+};
 
 module.exports = Product;

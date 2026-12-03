@@ -41,11 +41,11 @@ CartItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 // --- NEW: Review Relationships ---
 
 // Product <-> Review (One-to-Many)
-Product.hasMany(Review, { foreignKey: 'productId', as: 'reviews' });
+Product.hasMany(Review, { foreignKey: 'productId', as: 'reviews', onDelete: 'CASCADE', hooks: true });
 Review.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 
 // User <-> Review (One-to-Many)
-User.hasMany(Review, { foreignKey: 'userId', as: 'reviews' });
+User.hasMany(Review, { foreignKey: 'userId', as: 'reviews', onDelete: 'CASCADE', hooks: true });
 Review.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
 // 3. Export everything centrally
