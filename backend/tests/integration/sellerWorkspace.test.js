@@ -1,0 +1,293 @@
+const { describe, it, before, after, beforeEach } = require('node:test');
+const assert = require('node:assert/strict');
+const jwt = require('jsonwebtoken');
+
+const {
+  sequelize,
+  ensureTestSchema,
+  resetTestData,
+  startTestHttpServer,
+  createTestUser,
+  createLegacyProduct,
+  jsonRequest,
+} = require('../helpers/testDb');
+const { Order, OrderItem, Product, ProductImage, User } = require('../../src/models');
+
+describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => {
+  let srv;
+  let sellerA;
+  let sellerB;
+  let customer;
+  let unapprovedSeller;
+  let suspendedSeller;
+  let admin;
+
+  before(async () => {
+    await ensureTestSchema();
+    srv = await startTestHttpServer();
+  });
+
+  beforeEach(async () => {
+    await resetTestData();
+    sellerA = await createTestUser({ role: 'SELLER', isApprovedSeller: true, firstName: 'Asha', lastName: 'Artisan' });
+    sellerB = await createTestUser({ role: 'SELLER', isApprovedSeller: true, firstName: 'Vikram', lastName: 'Maker' });
+    customer = await createTestUser({ role: 'CUSTOMER', firstName: 'Meera', lastName: 'Buyer' });
+    unapprovedSeller = await createTestUser({ role: 'SELLER', isApprovedSeller: false });
+    suspendedSeller = await createTestUser({ role: 'SELLER', isApprovedSeller: true, isSuspended: true });
+    admin = await createTestUser({ role: 'ADMIN' });
+  });
+
+  after(async () => {
+    await srv.close();
+    await sequelize.close();
+  });
+
+  it('enforces seller inventory isolation, mixed legacy/variant retrieval, safe deletion, and legacy managed-image guard', async () => {
+    const legacyA = await createLegacyProduct({
+      sellerId: sellerA.user.id,
+      sku: 'LEG-CER-01',
+      name: 'Legacy Ceramic Bowl',
+      category: 'Ceramics',
+      price: '550.00',
+      pStock: 4,
+      status: 'ACTIVE',
+      imgs: ['/bowl.jpg', 'https://example.com/bowl-2.jpg'],
+    });
+
+    const variantDraftA = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: {
+        name: 'Block Printed Cushion Cover',
+        category: 'Beddings',
+        variants: [
+          { attributes: { color: 'Indigo', size: '16x16' }, price: '499.00', stock: 8, isActive: true },
+          { attributes: { color: 'Clay', size: '16x16' }, price: '649.00', stock: 10, isActive: false },
+        ],
+      },
+    });
+    assert.equal(variantDraftA.status, 201);
+
+    const sellerBProduct = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerB.token,
+      body: { name: 'Seller B Runner', category: 'Tableware', price: '999.00', stock: 3 },
+    });
+    assert.equal(sellerBProduct.status, 201);
+
+    // Inventory returns only caller's products with variants included
+    const invA = await jsonRequest(srv.baseUrl, 'GET', '/products/seller', { token: sellerA.token });
+    assert.equal(invA.status, 200);
+    assert.equal(invA.data.length, 2);
+    assert.equal(invA.data.some((p) => p.id === sellerBProduct.data.id), false);
+
+    // Cross-seller product detail and delete are blocked
+    const crossDetail = await jsonRequest(srv.baseUrl, 'GET', `/products/seller/${variantDraftA.data.id}`, {
+      token: sellerB.token,
+    });
+    assert.equal(crossDetail.status, 404);
+
+    const crossDelete = await jsonRequest(srv.baseUrl, 'DELETE', `/products/${variantDraftA.data.id}`, {
+      token: sellerB.token,
+    });
+    assert.equal(crossDelete.status, 404);
+
+    // Unpublish legacy product preserving historical category & extra images
+    const unpublishRes = await jsonRequest(srv.baseUrl, 'PUT', `/products/${legacyA.id}`, {
+      token: sellerA.token,
+      body: {
+        status: 'DRAFT',
+        expectedUpdatedAt: legacyA.updatedAt.toISOString(),
+      },
+    });
+    assert.equal(unpublishRes.status, 200);
+    assert.equal(unpublishRes.data.status, 'DRAFT');
+    assert.equal(unpublishRes.data.category, 'Ceramics');
+    assert.deepEqual(unpublishRes.data.imgs, ['/bowl.jpg', 'https://example.com/bowl-2.jpg']);
+
+    // Simulate legacy product upgraded to imageMode='MANAGED': raw imgs edit must be blocked (409), non-img edit succeeds
+    await ProductImage.create({
+      uploadedBy: sellerA.user.id,
+      productId: legacyA.id,
+      sortOrder: 0,
+      assetId: 'asset-legacy-managed-1',
+      publicId: 'coloured-corners/test/products/legacy-managed-1',
+      secureUrl: 'https://res.cloudinary.com/test-cloud/image/upload/v1/coloured-corners/test/products/legacy-managed-1.png',
+      state: 'ATTACHED',
+    });
+    await Product.update(
+      {
+        imageMode: 'MANAGED',
+        imgs: ['https://res.cloudinary.com/test-cloud/image/upload/v1/coloured-corners/test/products/legacy-managed-1.png'],
+      },
+      { where: { id: legacyA.id } }
+    );
+
+    const rawOverwriteAttempt = await jsonRequest(srv.baseUrl, 'PUT', `/products/${legacyA.id}`, {
+      token: sellerA.token,
+      body: { imgs: ['https://example.com/hacked.jpg'] },
+    });
+    assert.equal(rawOverwriteAttempt.status, 409);
+
+    const safeManagedLegacyUpdate = await jsonRequest(srv.baseUrl, 'PUT', `/products/${legacyA.id}`, {
+      token: sellerA.token,
+      body: { name: 'Legacy Ceramic Bowl v2', pStock: 7 },
+    });
+    assert.equal(safeManagedLegacyUpdate.status, 200);
+    assert.equal(safeManagedLegacyUpdate.data.name, 'Legacy Ceramic Bowl v2');
+
+    // Protected draft deletion refusal when linked to an OrderItem
+    const protectedOrder = await Order.create({
+      userId: customer.user.id,
+      amount: '550.00',
+      status: 'PAID',
+      shippingAddress: {
+        flat: '10B',
+        building: 'Terracotta Heights',
+        city: 'Jaipur',
+        state: 'Rajasthan',
+        pin: '302001',
+        phone: '9876543210',
+      },
+    });
+    await OrderItem.create({
+      orderId: protectedOrder.id,
+      productId: legacyA.id,
+      quantity: 1,
+      priceAtPurchase: '550.00',
+    });
+
+    const deleteConflict = await jsonRequest(srv.baseUrl, 'DELETE', `/products/${legacyA.id}`, {
+      token: sellerA.token,
+    });
+    assert.equal(deleteConflict.status, 409);
+    assert.ok(await Product.findByPk(legacyA.id));
+
+    // Eligible draft deletion succeeds cleanly
+    const deleteOk = await jsonRequest(srv.baseUrl, 'DELETE', `/products/${variantDraftA.data.id}`, {
+      token: sellerA.token,
+    });
+    assert.equal(deleteOk.status, 200);
+    assert.equal(deleteOk.data.deleted, true);
+    assert.equal(await Product.findByPk(variantDraftA.data.id), null);
+  });
+
+  it('preserves seller order retrieval, fulfillment FSM, tracking updates, and auth boundaries', async () => {
+    const productA = await createLegacyProduct({
+      sellerId: sellerA.user.id,
+      sku: 'ORD-TW-01',
+      name: 'Stoneware Pitcher',
+      category: 'Tableware',
+      price: '1200.00',
+      pStock: 10,
+      status: 'ACTIVE',
+    });
+    const productB = await createLegacyProduct({
+      sellerId: sellerB.user.id,
+      sku: 'ORD-BP-02',
+      name: 'Canvas Pouch',
+      category: 'Bags & Pouches',
+      price: '400.00',
+      pStock: 10,
+      status: 'ACTIVE',
+    });
+
+    const orderA = await Order.create({
+      userId: customer.user.id,
+      amount: '2400.00',
+      status: 'PAID',
+      shippingAddress: {
+        flat: '402',
+        building: 'Banyan Residency',
+        city: 'Pune',
+        state: 'Maharashtra',
+        pin: '411001',
+        phone: '9988776655',
+      },
+    });
+    await OrderItem.create({
+      orderId: orderA.id,
+      productId: productA.id,
+      quantity: 2,
+      priceAtPurchase: '1200.00',
+    });
+
+    const orderB = await Order.create({
+      userId: customer.user.id,
+      amount: '400.00',
+      status: 'PAID',
+      shippingAddress: {
+        flat: '11',
+        building: 'Palm Grove',
+        city: 'Kochi',
+        state: 'Kerala',
+        pin: '682001',
+        phone: '9911223344',
+      },
+    });
+    await OrderItem.create({
+      orderId: orderB.id,
+      productId: productB.id,
+      quantity: 1,
+      priceAtPurchase: '400.00',
+    });
+
+    const expiredToken = jwt.sign(
+      { id: sellerA.user.id, role: 'SELLER', emailStatus: 'VERIFIED', isApprovedSeller: true },
+      process.env.JWT_SECRET,
+      { expiresIn: -10 }
+    );
+
+    // Order endpoint auth checks
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller')).status, 401);
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: expiredToken })).status, 401);
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: customer.token })).status, 403);
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: unapprovedSeller.token })).status, 403);
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: suspendedSeller.token })).status, 403);
+
+    // Seller A receives only Order A; Admin receives both
+    const sellerOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: sellerA.token });
+    assert.equal(sellerOrdersRes.status, 200);
+    assert.equal(sellerOrdersRes.data.length, 1);
+    assert.equal(sellerOrdersRes.data[0].id, orderA.id);
+    assert.equal(sellerOrdersRes.data[0].items[0].product.sku, 'ORD-TW-01');
+
+    const adminOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: admin.token });
+    assert.equal(adminOrdersRes.status, 200);
+    assert.equal(adminOrdersRes.data.length, 2);
+
+    // Fulfillment FSM: PAID -> PROCESSING -> SHIPPED (with carrier/trackingId) -> DELIVERED
+    const procRes = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderA.id}/status`, {
+      token: sellerA.token,
+      body: { status: 'PROCESSING' },
+    });
+    assert.equal(procRes.status, 200);
+    assert.equal(procRes.data.status, 'PROCESSING');
+
+    const shipRes = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderA.id}/status`, {
+      token: sellerA.token,
+      body: { status: 'SHIPPED', carrier: 'BlueDart', trackingId: 'BD-998877' },
+    });
+    assert.equal(shipRes.status, 200);
+    assert.equal(shipRes.data.status, 'SHIPPED');
+    assert.equal(shipRes.data.carrier, 'BlueDart');
+    assert.equal(shipRes.data.trackingId, 'BD-998877');
+
+    const delivRes = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderA.id}/status`, {
+      token: sellerA.token,
+      body: { status: 'DELIVERED' },
+    });
+    assert.equal(delivRes.status, 200);
+    assert.equal(delivRes.data.status, 'DELIVERED');
+
+    // Terminal state rejects further transitions
+    const illegalRes = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderA.id}/status`, {
+      token: sellerA.token,
+      body: { status: 'SHIPPED' },
+    });
+    assert.equal(illegalRes.status, 400);
+
+    // Live seller revocation immediately blocks order & product operations
+    await User.update({ isApprovedSeller: false }, { where: { id: sellerA.user.id } });
+    const revokedOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: sellerA.token });
+    assert.equal(revokedOrdersRes.status, 403);
+  });
+});

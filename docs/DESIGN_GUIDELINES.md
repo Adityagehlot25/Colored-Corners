@@ -49,7 +49,20 @@ Coloured Corners uses a **Warm Boutique Cream** aesthetic:
 
 ---
 
-## 4. Legacy Styling Inconsistencies (Do Not Replicate)
+## 4. Seller Workspace Design Conventions (Phase 3A)
 
-- `frontend/src/pages/Profile.jsx` and `frontend/src/pages/AdminDashboard.jsx` still use an older dark theme (`bg-[#0A0A0A]`, inline glassmorphism styles). New work should follow the `#FFF9EE` Boutique Cream system in `index.css`.
+- **Shell & Sidebar (`frontend/src/components/seller/SellerLayout.jsx`):** Uses the Warm Boutique Cream palette (`#FFF9EE` main canvas, `#FAF4E8` sidebar surface, `#E8E1D3` / `#DBD0BC` borders, `#3A332B` espresso headings with `Instrument Serif`, `#5C5140` earthy brown active states and body text with `Inter`).
+  - **Desktop (`>= 1024px` / `lg:`):** Sticky `w-64` left sidebar (`My Products`, `Orders` with live `PAID` new-order pill, `Back to Shop`, `My Account`, `Log out`) paired with a `min-w-0` flexible main region.
+  - **Mobile / Tablet (`< 1024px`):** Compact top bar with collapsible slide-over navigation drawer (`Escape`, backdrop click, and explicit close button) and stacked product cards without horizontal overflow.
+- **My Products Inventory (`frontend/src/pages/seller/SellerProductsPage.jsx`):**
+  - Whole-inventory summary strip (`Total Products`, `Draft Products`, `Active Listings`, `No Available Stock`), distinct from the filtered count (`Showing X of Y products`).
+  - Status indicators (`StatusBadge.jsx`) always pair color tint + dot with explicit text (`Draft`, `Active`, `Out of Stock`, `Legacy`, `Variant-Managed`).
+  - Missing or failed product thumbnails render a neutral `#E1E1D7` / `#DBD0BC` SVG placeholder (`ProductThumbnail.jsx`) using the `INVENTORY_THUMBNAIL` (`w_200`) delivery profile.
+  - `LegacyEditModal.jsx` and `DeleteProductDialog.jsx` adopt Warm Boutique Cream surfaces (`#FFF9EE`, `#DBD0BC`, `#5C5140`, `#9A3424` destructive CTA).
+
+---
+
+## 5. Legacy Styling Inconsistencies (Do Not Replicate)
+
+- `frontend/src/pages/Profile.jsx`, `frontend/src/pages/AdminDashboard.jsx`, `frontend/src/pages/Checkout.jsx`, and the preserved order-management panel (`frontend/src/pages/seller/SellerOrdersPage.jsx`) retain the older `#0A0A0A` dark theme. `SellerOrdersPage.jsx` is intentionally isolated inside a dark card container within the Warm Boutique Cream workspace until `Phase 6` visual standardization.
 - `frontend/src/sharedStyles.js` is an unused legacy inline-style file and should not be imported in new components.

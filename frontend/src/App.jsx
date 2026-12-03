@@ -20,7 +20,9 @@ import ResetPassword from './pages/ResetPassword';
 import OAuthSuccess from './pages/OAuthSuccess';
 import ChooseRole from './pages/ChooseRole';
 import Dashboard from './pages/Dashboard';
-import SellerDashboard from './pages/SellerDashboard';
+import SellerLayout from './components/seller/SellerLayout';
+import SellerProductsPage from './pages/seller/SellerProductsPage';
+import SellerOrdersPage from './pages/seller/SellerOrdersPage';
 import AdminDashboard from './pages/AdminDashboard';
 import ProductDetail from './pages/ProductDetail';
 import { CartProvider } from './context/CartContext';
@@ -67,7 +69,11 @@ export default function App() {
           <Route path="/oauth-success" element={<OAuthSuccess />} />
           <Route path="/choose-role" element={<ChooseRole />} />
           <Route path="/dashboard" element={<Dashboard />} />
-          <Route path="/seller-dashboard" element={<SellerDashboard />} />
+          <Route element={<SellerLayout />}>
+            <Route path="/seller-dashboard" element={<SellerProductsPage />} />
+            <Route path="/seller/products" element={<SellerProductsPage />} />
+            <Route path="/seller/orders" element={<SellerOrdersPage />} />
+          </Route>
           <Route path="/admin-dashboard" element={<AdminDashboard />} />
           <Route path="/product/:id" element={<ProductDetail />} />
           <Route path="/checkout" element={<Checkout />} />

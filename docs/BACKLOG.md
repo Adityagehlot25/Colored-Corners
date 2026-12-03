@@ -146,9 +146,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 #### CC-016 — Automated tests for critical application flows
 - **Severity:** P1 | **Benefit:** Very High (regression prevention across auth, cart, checkout, and fulfillment) | **Effort:** L–XL | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
-- **Completed in Phase 1 & Phase 2:** Established Node built-in test runner (`backend/package.json` `npm test`, **66/66** tests across 12 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy/concurrent migrations, registration/SMTP-failure/verification-recovery flows, Phase 2 media validation/delivery/semaphore unit checks, API/security/failure-recovery/uncertain-reconciliation/multi-seller global quota/concurrency suites, and backend auth/catalog/cart/checkout/review regressions (controlled Cloudinary, Razorpay & SMTP test doubles), plus live Cloudinary 14-assertion E2E smoke verification and fixture-backed desktop/mobile browser verification.
-- **Remaining Scope:** Automated frontend unit/component/E2E test runner, CI workflow execution, and Phase 3–4 end-to-end test suites.
-- **Files:** `backend/package.json`, `backend/tests/`, `frontend/package.json`.
+- **Completed in Phase 1, Phase 2 & Phase 3A:** Established Node built-in test runner (`backend/package.json` `npm test`, **68/68** tests across 13 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy/concurrent migrations, registration/SMTP-failure/verification-recovery flows, Phase 2 media validation/delivery/semaphore unit checks, API/security/failure-recovery/uncertain-reconciliation/multi-seller global quota/concurrency suites, Phase 3A seller inventory isolation/managed-image guard/safe deletion/order-management regressions (`sellerWorkspace.test.js`), and backend auth/catalog/cart/checkout/review regressions (controlled Cloudinary, Razorpay & SMTP test doubles), plus `frontend/tests/sellerInventory.test.js` (**7/7** unit tests via `node --test`), live Cloudinary 14-assertion E2E smoke verification, and fixture-backed desktop/tablet/mobile browser verification.
+- **Remaining Scope:** Automated React component/E2E test runner, CI workflow execution, and Phase 3B–5 end-to-end test suites.
+- **Files:** `backend/package.json`, `backend/tests/`, `frontend/package.json`, `frontend/tests/`.
 
 #### CC-017 — Production authentication and OAuth security review
 - **Severity:** P1 | **Benefit:** High (stronger production identity and session security) | **Effort:** L | **Verification:** Potential Risk — Investigation Required | **Scheduling:** Deferred
@@ -196,9 +196,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/productController.js`, `productService.js`, `productRoutes.js`, `adminRoutes.js`, `authMiddleware.js`.
 
 #### CC-025 — Legacy account and dashboard design consistency
-- **Severity:** P2 | **Benefit:** High (unified Warm Boutique Cream visual identity) | **Effort:** L | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `Profile.jsx`, `AdminDashboard.jsx`, and `Checkout.jsx` retain legacy `#0A0A0A` dark styling that diverges from [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md). (`SellerDashboard.jsx` should also be verified if updated.)
-- **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `SellerDashboard.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
+- **Severity:** P2 | **Benefit:** High (unified Warm Boutique Cream visual identity) | **Effort:** L | **Verification:** Partially Resolved Locally (Phase 3A Seller Workspace Migrated; Legacy Pages Deferred to Phase 6) | **Scheduling:** Deferred
+- **Issue:** `Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, and the preserved order-management view (`SellerOrdersPage.jsx`) retain legacy `#0A0A0A` dark styling that diverges from [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md). Phase 3A migrated the Seller Workspace shell and `My Products` inventory experience to Warm Boutique Cream while intentionally preserving `SellerOrdersPage.jsx` until Phase 6.
+- **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
 
 #### CC-026 — Consistent API base URL configuration
 - **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Verified Open | **Scheduling:** Deferred
