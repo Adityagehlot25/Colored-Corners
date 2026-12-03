@@ -79,13 +79,21 @@ export function classifySellerApiError(err, fallbackMessage = 'Request failed. P
     };
   }
 
-  if (!err?.response || err?.code === 'ECONNABORTED' || status === 408 || status === 504) {
+  if (
+    !err?.response ||
+    err?.code === 'ECONNABORTED' ||
+    err?.code === 'ETIMEDOUT' ||
+    status === 408 ||
+    status >= 500 ||
+    err?.response?.data?.committed === true
+  ) {
     return {
       kind: 'uncertain',
       status,
+      committed: Boolean(err?.response?.data?.committed),
       message:
         serverMessage ||
-        'The request timed out or lost connection. Check My Products before retrying to avoid duplicates.',
+        'The request timed out, lost connection, or received an unconfirmed server/gateway response. Reconcile against My Products before retrying.',
     };
   }
 

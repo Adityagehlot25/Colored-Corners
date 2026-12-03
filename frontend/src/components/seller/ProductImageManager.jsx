@@ -27,6 +27,8 @@ export default function ProductImageManager({
   legacyReplaceError = '',
   galleryError = '',
   isDisabled = false,
+  getAuthEpoch,
+  isWorkspaceSessionCurrent,
   onSessionFailure,
   onAfterGalleryChange,
 }) {
@@ -36,6 +38,7 @@ export default function ProductImageManager({
   const inFlightLocalIdsRef = useRef(new Set());
   const cancelledLocalIdsRef = useRef(new Set());
   const sessionGenRef = useRef(0);
+  const isMountedRef = useRef(true);
   const galleryItemsRef = useRef(galleryItems);
   const retainedLegacyCountRef = useRef(getRetainedLegacyCount({ legacyUrls, legacyGalleryAction }));
   const isDisabledRef = useRef(isDisabled);
@@ -66,11 +69,13 @@ export default function ProductImageManager({
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const controllers = controllersRef.current;
     const runner = createBoundedUploadRunner({ maxConcurrent: 2 });
     runnerRef.current = runner;
 
     return () => {
+      isMountedRef.current = false;
       sessionGenRef.current += 1;
       runner.dispose();
       if (runnerRef.current === runner) {
@@ -95,6 +100,7 @@ export default function ProductImageManager({
       }
 
       const gen = sessionGenRef.current;
+      const uploadEpoch = getAuthEpoch ? getAuthEpoch() : null;
       const token = localStorage.getItem('token');
       if (!token) {
         onSessionFailure?.({ response: { status: 401 } }, 'Authentication required.', token);
@@ -105,9 +111,26 @@ export default function ProductImageManager({
       const abortController = new AbortController();
       controllersRef.current.set(item.localId, abortController);
 
+      const isUploadStillActive = () => {
+        if (
+          !isMountedRef.current ||
+          gen !== sessionGenRef.current ||
+          cancelledLocalIdsRef.current.has(item.localId)
+        ) {
+          return false;
+        }
+        if (
+          isWorkspaceSessionCurrent &&
+          !isWorkspaceSessionCurrent({ authEpoch: uploadEpoch, token })
+        ) {
+          return false;
+        }
+        return token === localStorage.getItem('token');
+      };
+
       getRunner()
         .enqueue(async () => {
-          if (gen !== sessionGenRef.current || cancelledLocalIdsRef.current.has(item.localId)) {
+          if (!isUploadStillActive()) {
             return;
           }
 
@@ -124,7 +147,7 @@ export default function ProductImageManager({
             file: item.file,
             signal: abortController.signal,
             onUploadProgress: (pct) => {
-              if (gen !== sessionGenRef.current || cancelledLocalIdsRef.current.has(item.localId)) {
+              if (!isUploadStillActive()) {
                 return;
               }
               setGalleryItems((prev) =>
@@ -138,13 +161,12 @@ export default function ProductImageManager({
           });
 
           const stillExists = galleryItemsRef.current.some((e) => e.localId === item.localId);
-          if (
-            gen !== sessionGenRef.current ||
-            cancelledLocalIdsRef.current.has(item.localId) ||
-            !stillExists
-          ) {
-            // Item was removed or editor unmounted while upload completed; try best-effort discard
-            if (uploaded?.id && token === localStorage.getItem('token')) {
+          if (!isUploadStillActive() || !stillExists) {
+            // Item was removed or editor unmounted while upload completed; discard only if workspace session & token are still authorized
+            const sessionStillAuthorized = isWorkspaceSessionCurrent
+              ? isWorkspaceSessionCurrent({ authEpoch: uploadEpoch, token })
+              : token === localStorage.getItem('token');
+            if (uploaded?.id && sessionStillAuthorized) {
               discardSellerProductImage({ token, imageId: uploaded.id }).catch(() => {});
             }
             return;
@@ -177,7 +199,14 @@ export default function ProductImageManager({
         })
         .promise.catch((err) => {
           controllersRef.current.delete(item.localId);
-          if (gen !== sessionGenRef.current || cancelledLocalIdsRef.current.has(item.localId)) {
+          if (
+            !isMountedRef.current ||
+            gen !== sessionGenRef.current ||
+            cancelledLocalIdsRef.current.has(item.localId)
+          ) {
+            return;
+          }
+          if (uploadEpoch !== null && getAuthEpoch && getAuthEpoch() !== uploadEpoch) {
             return;
           }
           const preliminary = classifySellerApiError(err, 'Image upload failed.');
@@ -206,7 +235,14 @@ export default function ProductImageManager({
           inFlightLocalIdsRef.current.delete(item.localId);
         });
     },
-    [getRunner, onAfterGalleryChange, onSessionFailure, setGalleryItems]
+    [
+      getAuthEpoch,
+      getRunner,
+      isWorkspaceSessionCurrent,
+      onAfterGalleryChange,
+      onSessionFailure,
+      setGalleryItems,
+    ]
   );
 
   const handleFilesAdded = (fileList) => {
@@ -275,11 +311,28 @@ export default function ProductImageManager({
     onAfterGalleryChange?.();
 
     if (unattachedToDiscard?.assetId) {
+      const gen = sessionGenRef.current;
+      const removeEpoch = getAuthEpoch ? getAuthEpoch() : null;
       const token = localStorage.getItem('token');
+      const isRemoveSessionCurrent = () => {
+        if (!isMountedRef.current || gen !== sessionGenRef.current) return false;
+        if (
+          isWorkspaceSessionCurrent &&
+          !isWorkspaceSessionCurrent({ authEpoch: removeEpoch, token })
+        ) {
+          return false;
+        }
+        return token === localStorage.getItem('token');
+      };
+
       try {
         await discardSellerProductImage({ token, imageId: unattachedToDiscard.assetId });
+        if (!isRemoveSessionCurrent()) return;
         setGalleryItems((prev) => prev.filter((i) => i.localId !== localId));
       } catch (err) {
+        if (!isMountedRef.current || gen !== sessionGenRef.current) return;
+        if (removeEpoch !== null && getAuthEpoch && getAuthEpoch() !== removeEpoch) return;
+
         const preliminary = classifySellerApiError(err, 'Could not discard image.');
         if (onSessionFailure) {
           const { handled } = onSessionFailure(err, 'Could not discard image.', token);

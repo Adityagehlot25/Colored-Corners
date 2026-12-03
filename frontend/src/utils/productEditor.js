@@ -914,6 +914,97 @@ export function buildCreateProductPayload(state) {
   return payload;
 }
 
+/**
+ * Captures an immutable snapshot of a new draft creation payload so uncertain
+ * network/gateway failures can reconcile against GET /products/seller before retrying.
+ */
+export function createDraftSubmissionSnapshot({ payload, submittedAtMs = Date.now() }) {
+  const safePayload = payload && typeof payload === 'object' ? payload : {};
+  const variants = Array.isArray(safePayload.variants) ? safePayload.variants : [];
+  const customSkus = variants
+    .map((v) => (typeof v?.sku === 'string' ? v.sku.trim().toUpperCase() : ''))
+    .filter(Boolean);
+  const imageAssetIds = Array.isArray(safePayload.imageAssetIds)
+    ? safePayload.imageAssetIds.filter(Boolean)
+    : [];
+
+  return {
+    name: typeof safePayload.name === 'string' ? safePayload.name.trim() : '',
+    category: typeof safePayload.category === 'string' ? safePayload.category : '',
+    desc: typeof safePayload.desc === 'string' ? safePayload.desc.trim() : '',
+    customSkus,
+    imageAssetIds,
+    submittedAtMs,
+  };
+}
+
+/**
+ * Reconciles a submitted draft snapshot against fresh seller inventory fetched from PostgreSQL.
+ * Covers both drafts with uploaded images/custom SKUs and image-free auto-SKU drafts.
+ */
+export function findMatchingPersistedProductForDraft(inventoryList, snapshot) {
+  if (!Array.isArray(inventoryList) || !snapshot) return null;
+
+  const customSkuSet = new Set(snapshot.customSkus || []);
+  const imageIdSet = new Set(snapshot.imageAssetIds || []);
+  const normalizedName = (snapshot.name || '').trim().toLowerCase();
+  const minCreatedMs =
+    typeof snapshot.submittedAtMs === 'number' ? snapshot.submittedAtMs - 15000 : null;
+
+  const variantManaged = inventoryList.filter(
+    (p) => p && typeof p === 'object' && p.inventoryMode === 'VARIANT'
+  );
+
+  // 1. Exact custom SKU match
+  if (customSkuSet.size > 0) {
+    for (const product of variantManaged) {
+      const variants = Array.isArray(product.variants) ? product.variants : [];
+      if (
+        variants.some(
+          (v) => typeof v?.sku === 'string' && customSkuSet.has(v.sku.trim().toUpperCase())
+        )
+      ) {
+        return { product, matchReason: 'custom_sku' };
+      }
+    }
+  }
+
+  // 2. Attached managed image asset ID match
+  if (imageIdSet.size > 0) {
+    for (const product of variantManaged) {
+      const images = Array.isArray(product.images) ? product.images : [];
+      if (images.some((img) => img?.id && imageIdSet.has(img.id))) {
+        return { product, matchReason: 'image_asset' };
+      }
+    }
+  }
+
+  // 3. Name + category + recent creation time match (supports drafts without uploaded images or custom SKUs)
+  if (normalizedName && snapshot.category) {
+    const candidates = variantManaged
+      .filter((product) => {
+        const prodName = (product.name || '').trim().toLowerCase();
+        if (prodName !== normalizedName || product.category !== snapshot.category) {
+          return false;
+        }
+        if (minCreatedMs !== null && product.createdAt) {
+          const createdMs = new Date(product.createdAt).getTime();
+          if (Number.isFinite(createdMs) && createdMs < minCreatedMs) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+
+    if (candidates.length > 0) {
+      return { product: candidates[0], matchReason: 'name_category_recent' };
+    }
+  }
+
+  return null;
+}
+
 export function buildUpdateProductPayload({ initialProduct, state }) {
   const payload = {
     expectedUpdatedAt: initialProduct.updatedAt,

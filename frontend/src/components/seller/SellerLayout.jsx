@@ -171,6 +171,7 @@ export default function SellerLayout() {
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
+  const isMountedRef = useRef(true);
   const inventoryReqSeqRef = useRef(0);
   const ordersReqSeqRef = useRef(0);
   const authEpochRef = useRef(0);
@@ -178,6 +179,25 @@ export default function SellerLayout() {
   const bootstrappedTokenRef = useRef(null);
   const authStatusRef = useRef(authStatus);
   const navigationGuardRef = useRef(null);
+
+  const getAuthEpoch = useCallback(() => authEpochRef.current, []);
+
+  const isWorkspaceSessionCurrent = useCallback(
+    ({ authEpoch, token } = {}) => {
+      if (!isMountedRef.current) return false;
+      if (authEpoch !== undefined && authEpoch !== null && authEpoch !== authEpochRef.current) {
+        return false;
+      }
+      if (authStatusRef.current !== 'authorized') {
+        return false;
+      }
+      if (token && token !== localStorage.getItem('token')) {
+        return false;
+      }
+      return true;
+    },
+    []
+  );
 
   const updateAuthState = useCallback((nextStatus, nextMessage = '') => {
     authStatusRef.current = nextStatus;
@@ -272,12 +292,22 @@ export default function SellerLayout() {
   );
 
   const loadInventory = useCallback(
-    async ({ signal } = {}) => {
+    async ({ signal, expectedEpoch, expectedToken } = {}) => {
       const token = localStorage.getItem('token');
       if (!token) {
         invalidatePendingAuthRequests();
         bootstrappedTokenRef.current = null;
         updateAuthState('unauthenticated');
+        return;
+      }
+
+      if (
+        (expectedEpoch !== undefined && expectedEpoch !== authEpochRef.current) ||
+        (expectedToken && expectedToken !== token) ||
+        authStatusRef.current === 'denied' ||
+        authStatusRef.current === 'expired' ||
+        authStatusRef.current === 'unauthenticated'
+      ) {
         return;
       }
 
@@ -289,6 +319,7 @@ export default function SellerLayout() {
       try {
         const data = await fetchSellerInventory({ token, signal });
         if (
+          !isMountedRef.current ||
           epoch !== authEpochRef.current ||
           reqId !== inventoryReqSeqRef.current ||
           token !== localStorage.getItem('token')
@@ -302,6 +333,7 @@ export default function SellerLayout() {
       } catch (err) {
         const preliminary = classifySellerApiError(err, 'Failed to load inventory.');
         if (
+          !isMountedRef.current ||
           preliminary.kind === 'canceled' ||
           epoch !== authEpochRef.current ||
           reqId !== inventoryReqSeqRef.current ||
@@ -386,6 +418,14 @@ export default function SellerLayout() {
   );
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      invalidatePendingAuthRequests();
+    };
+  }, [invalidatePendingAuthRequests]);
+
+  useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
       invalidatePendingAuthRequests();
@@ -450,16 +490,22 @@ export default function SellerLayout() {
     [location.pathname]
   );
 
-  const upsertInventoryProduct = useCallback((savedProduct) => {
-    if (!savedProduct?.id) return;
-    setInventory((prev) => {
-      const exists = prev.some((p) => p.id === savedProduct.id);
-      if (exists) {
-        return prev.map((p) => (p.id === savedProduct.id ? savedProduct : p));
+  const upsertInventoryProduct = useCallback(
+    (savedProduct, { expectedEpoch, expectedToken } = {}) => {
+      if (!savedProduct?.id) return;
+      if (!isWorkspaceSessionCurrent({ authEpoch: expectedEpoch, token: expectedToken })) {
+        return;
       }
-      return [savedProduct, ...prev];
-    });
-  }, []);
+      setInventory((prev) => {
+        const exists = prev.some((p) => p.id === savedProduct.id);
+        if (exists) {
+          return prev.map((p) => (p.id === savedProduct.id ? savedProduct : p));
+        }
+        return [savedProduct, ...prev];
+      });
+    },
+    [isWorkspaceSessionCurrent]
+  );
 
   const handleLogout = () => {
     if (navigationGuardRef.current && navigationGuardRef.current('/signin')) {
@@ -597,6 +643,8 @@ export default function SellerLayout() {
     ordersStatus,
     ordersError,
     refreshOrders: loadOrders,
+    getAuthEpoch,
+    isWorkspaceSessionCurrent,
     handleSessionFailure,
     registerNavigationGuard,
   };

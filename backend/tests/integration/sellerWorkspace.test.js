@@ -12,6 +12,7 @@ const {
   jsonRequest,
 } = require('../helpers/testDb');
 const { Order, OrderItem, Product, ProductImage, User } = require('../../src/models');
+const productService = require('../../src/services/productService');
 
 describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => {
   let srv;
@@ -497,5 +498,82 @@ describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => 
       token: sellerB.token,
     });
     assert.equal(afterRevokeRes.status, 403);
+  });
+
+  it('handles post-commit product creation and update retrieval failures without rolling back committed transactions', async () => {
+    // 1. Simulate post-commit getSellerProductById failure on createManagedProduct
+    const createdFromFallback = await productService.createManagedProduct({
+      sellerId: sellerA.user.id,
+      payload: {
+        name: 'Post-Commit Fallback Vessel',
+        category: 'Tableware',
+        variants: [
+          {
+            attributes: {},
+            price: '799.00',
+            stock: 9,
+            isActive: true,
+          },
+        ],
+      },
+      retrieveProduct: async () => {
+        throw new Error('Simulated transient post-commit read failure');
+      },
+    });
+
+    assert.ok(createdFromFallback.id);
+    assert.equal(createdFromFallback.name, 'Post-Commit Fallback Vessel');
+    assert.equal(createdFromFallback.toJSON().variants.length, 1);
+
+    // Must commit exactly 1 product (zero duplicate SKU retries and zero rollback crash)
+    const createdCount = await Product.count({
+      where: { sellerId: sellerA.user.id, name: 'Post-Commit Fallback Vessel' },
+    });
+    assert.equal(createdCount, 1);
+
+    // 2. Simulate post-commit retrieval failure on updateManagedProduct (with LEGACY imageMode fallback -> returns updated product)
+    const legacyUpdated = await productService.updateManagedProduct({
+      productId: createdFromFallback.id,
+      sellerId: sellerA.user.id,
+      payload: {
+        expectedUpdatedAt: new Date(createdFromFallback.updatedAt).toISOString(),
+        name: 'Post-Commit Updated Vessel',
+      },
+      retrieveProduct: async () => {
+        throw new Error('Simulated update read timeout');
+      },
+    });
+    assert.equal(legacyUpdated.name, 'Post-Commit Updated Vessel');
+
+    // 3. When MANAGED images were not reloaded in update transaction, committed update still persists cleanly and throws 503 committed=true
+    const createdManaged = await Product.findByPk(createdFromFallback.id);
+    createdManaged.imageMode = 'MANAGED';
+    await createdManaged.save();
+
+    let thrownUpdateErr = null;
+    try {
+      await productService.updateManagedProduct({
+        productId: createdFromFallback.id,
+        sellerId: sellerA.user.id,
+        payload: {
+          expectedUpdatedAt: new Date(createdManaged.updatedAt).toISOString(),
+          name: 'Post-Commit Managed No-Reload',
+        },
+        retrieveProduct: async () => {
+          throw new Error('Simulated post-commit read error');
+        },
+      });
+    } catch (err) {
+      thrownUpdateErr = err;
+    }
+
+    assert.ok(thrownUpdateErr);
+    assert.equal(thrownUpdateErr.isAppError, true);
+    assert.equal(thrownUpdateErr.status, 503);
+    assert.equal(thrownUpdateErr.committed, true);
+    assert.match(thrownUpdateErr.message, /changes were saved/i);
+
+    const persistedAfter503 = await Product.findByPk(createdFromFallback.id);
+    assert.equal(persistedAfter503.name, 'Post-Commit Managed No-Reload');
   });
 });

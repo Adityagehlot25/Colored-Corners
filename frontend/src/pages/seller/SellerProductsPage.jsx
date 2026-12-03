@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
@@ -22,6 +22,8 @@ export default function SellerProductsPage() {
     inventoryStatus,
     inventoryError,
     refreshInventory,
+    getAuthEpoch,
+    isWorkspaceSessionCurrent,
     handleSessionFailure,
   } = useOutletContext();
 
@@ -42,6 +44,17 @@ export default function SellerProductsPage() {
 
   const [unpublishingId, setUnpublishingId] = useState(null);
   const mutationLockRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const mutationGenRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const mutGen = mutationGenRef;
+    return () => {
+      isMountedRef.current = false;
+      mutGen.current += 1;
+    };
+  }, []);
 
   const summary = useMemo(() => computeInventorySummary(inventory), [inventory]);
   const categoryOptions = useMemo(() => getCategoryFilterOptions(inventory), [inventory]);
@@ -97,21 +110,30 @@ export default function SellerProductsPage() {
     if (mutationLockRef.current) return;
     const token = localStorage.getItem('token');
     if (!token) {
-      handleSessionFailure({ response: { status: 401 } });
+      handleSessionFailure({ response: { status: 401 } }, 'Authentication required.', token);
       return;
     }
 
+    const mutGen = ++mutationGenRef.current;
+    const authEpoch = getAuthEpoch ? getAuthEpoch() : null;
     mutationLockRef.current = true;
     setIsSavingEdit(true);
     setEditError('');
 
     try {
       const updated = await updateProductById({ token, productId, payload });
+      const stillCurrent = isWorkspaceSessionCurrent
+        ? isWorkspaceSessionCurrent({ authEpoch, token })
+        : token === localStorage.getItem('token');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current || !stillCurrent) {
+        return;
+      }
       setInventory((prev) => prev.map((item) => (item.id === productId ? updated : item)));
       toast.success('Product updated successfully!');
       setEditingProduct(null);
     } catch (err) {
-      const { handled, classified } = handleSessionFailure(err, 'Failed to save product.');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current) return;
+      const { handled, classified } = handleSessionFailure(err, 'Failed to save product.', token);
       if (handled) {
         setEditingProduct(null);
         toast.error(classified.message);
@@ -120,8 +142,10 @@ export default function SellerProductsPage() {
         toast.error(classified.message);
       }
     } finally {
-      mutationLockRef.current = false;
-      setIsSavingEdit(false);
+      if (isMountedRef.current && mutGen === mutationGenRef.current) {
+        mutationLockRef.current = false;
+        setIsSavingEdit(false);
+      }
     }
   };
 
@@ -131,10 +155,12 @@ export default function SellerProductsPage() {
     }
     const token = localStorage.getItem('token');
     if (!token) {
-      handleSessionFailure({ response: { status: 401 } });
+      handleSessionFailure({ response: { status: 401 } }, 'Authentication required.', token);
       return;
     }
 
+    const mutGen = ++mutationGenRef.current;
+    const authEpoch = getAuthEpoch ? getAuthEpoch() : null;
     mutationLockRef.current = true;
     setUnpublishingId(product.id);
 
@@ -144,17 +170,26 @@ export default function SellerProductsPage() {
         ...(product.updatedAt ? { expectedUpdatedAt: product.updatedAt } : {}),
       };
       const updated = await updateProductById({ token, productId: product.id, payload });
+      const stillCurrent = isWorkspaceSessionCurrent
+        ? isWorkspaceSessionCurrent({ authEpoch, token })
+        : token === localStorage.getItem('token');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current || !stillCurrent) {
+        return;
+      }
       setInventory((prev) => prev.map((item) => (item.id === product.id ? updated : item)));
       toast.success(`"${product.name}" moved to Draft.`);
     } catch (err) {
-      const { handled, classified } = handleSessionFailure(err, 'Failed to unpublish product.');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current) return;
+      const { handled, classified } = handleSessionFailure(err, 'Failed to unpublish product.', token);
       toast.error(classified.message);
       if (!handled && classified.kind === 'conflict') {
-        refreshInventory();
+        refreshInventory?.({ expectedEpoch: authEpoch, expectedToken: token });
       }
     } finally {
-      mutationLockRef.current = false;
-      setUnpublishingId(null);
+      if (isMountedRef.current && mutGen === mutationGenRef.current) {
+        mutationLockRef.current = false;
+        setUnpublishingId(null);
+      }
     }
   };
 
@@ -167,16 +202,24 @@ export default function SellerProductsPage() {
     if (mutationLockRef.current || !product) return;
     const token = localStorage.getItem('token');
     if (!token) {
-      handleSessionFailure({ response: { status: 401 } });
+      handleSessionFailure({ response: { status: 401 } }, 'Authentication required.', token);
       return;
     }
 
+    const mutGen = ++mutationGenRef.current;
+    const authEpoch = getAuthEpoch ? getAuthEpoch() : null;
     mutationLockRef.current = true;
     setIsDeleting(true);
     setDeleteError('');
 
     try {
       await deleteProductById({ token, productId: product.id });
+      const stillCurrent = isWorkspaceSessionCurrent
+        ? isWorkspaceSessionCurrent({ authEpoch, token })
+        : token === localStorage.getItem('token');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current || !stillCurrent) {
+        return;
+      }
       setInventory((prev) => prev.filter((item) => item.id !== product.id));
       setExpandedProductIds((prev) => {
         if (!prev.has(product.id)) return prev;
@@ -187,7 +230,8 @@ export default function SellerProductsPage() {
       setDeletingProduct(null);
       toast.success('Product permanently deleted.');
     } catch (err) {
-      const { handled, classified } = handleSessionFailure(err, 'Failed to delete product.');
+      if (!isMountedRef.current || mutGen !== mutationGenRef.current) return;
+      const { handled, classified } = handleSessionFailure(err, 'Failed to delete product.', token);
       if (handled) {
         setDeletingProduct(null);
         toast.error(classified.message);
@@ -196,8 +240,10 @@ export default function SellerProductsPage() {
         toast.error(classified.message);
       }
     } finally {
-      mutationLockRef.current = false;
-      setIsDeleting(false);
+      if (isMountedRef.current && mutGen === mutationGenRef.current) {
+        mutationLockRef.current = false;
+        setIsDeleting(false);
+      }
     }
   };
 

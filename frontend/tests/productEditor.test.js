@@ -11,6 +11,8 @@ import {
   buildCreateProductPayload,
   buildUpdateProductPayload,
   computeEditorVariantSummary,
+  createDraftSubmissionSnapshot,
+  findMatchingPersistedProductForDraft,
   generateConfigurableMatrix,
   getRetainedLegacyCount,
   hydrateEditorStateFromProduct,
@@ -576,5 +578,115 @@ describe('Phase 3C Hardening Regressions', () => {
       },
     });
     assert.equal(skuConflictErr.kind, 'conflict');
+  });
+
+  it('classifies gateway, timeout, network loss, 500, and committed failures as uncertain while keeping validation retryable', () => {
+    for (const status of [408, 500, 502, 503, 504]) {
+      const classified = classifySellerApiError({
+        response: { status, data: { message: `Status ${status} error` } },
+      });
+      assert.equal(classified.kind, 'uncertain');
+    }
+
+    assert.equal(classifySellerApiError({ code: 'ECONNABORTED' }).kind, 'uncertain');
+    assert.equal(classifySellerApiError(new Error('Network Error')).kind, 'uncertain');
+    assert.equal(
+      classifySellerApiError({ response: { status: 400, data: { message: 'Invalid field' } } }).kind,
+      'validation'
+    );
+    assert.equal(
+      classifySellerApiError({ response: { status: 422, data: { message: 'Unprocessable' } } }).kind,
+      'validation'
+    );
+  });
+
+  it('reconciles uncertain creation snapshots against inventory even for image-free auto-SKU drafts', () => {
+    const now = Date.now();
+    const imageFreePayload = {
+      name: 'Woven Cotton Throw',
+      category: 'Beddings',
+      variants: [{ attributes: {}, price: '1299.00', stock: 7 }],
+    };
+    const snapshot = createDraftSubmissionSnapshot({
+      payload: imageFreePayload,
+      submittedAtMs: now,
+    });
+    assert.deepEqual(snapshot.customSkus, []);
+    assert.deepEqual(snapshot.imageAssetIds, []);
+
+    const olderProduct = {
+      id: 'prod-old',
+      sku: 'PRD-BD-OLD1',
+      name: 'Woven Cotton Throw',
+      category: 'Beddings',
+      inventoryMode: 'VARIANT',
+      createdAt: new Date(now - 120000).toISOString(),
+      variants: [],
+      images: [],
+    };
+    const justCommitted = {
+      id: 'prod-new',
+      sku: 'PRD-BD-NEW1',
+      name: 'Woven Cotton Throw',
+      category: 'Beddings',
+      inventoryMode: 'VARIANT',
+      createdAt: new Date(now + 250).toISOString(),
+      variants: [{ id: 'v-auto', sku: 'BD-NEW1-DEF' }],
+      images: [],
+    };
+    const legacyMatch = {
+      id: 'prod-leg',
+      name: 'Woven Cotton Throw',
+      category: 'Beddings',
+      inventoryMode: 'LEGACY',
+      createdAt: new Date(now + 100).toISOString(),
+    };
+
+    assert.equal(findMatchingPersistedProductForDraft([olderProduct, legacyMatch], snapshot), null);
+
+    const matched = findMatchingPersistedProductForDraft(
+      [olderProduct, legacyMatch, justCommitted],
+      snapshot
+    );
+    assert.equal(matched?.product.id, 'prod-new');
+    assert.equal(matched?.matchReason, 'name_category_recent');
+
+    // Matches deterministically via custom SKU or image asset ID too
+    const skuSnapshot = createDraftSubmissionSnapshot({
+      payload: {
+        name: 'Different Name',
+        category: 'Tableware',
+        variants: [{ attributes: {}, price: '500.00', stock: 2, sku: 'tw-cust-99' }],
+      },
+      submittedAtMs: now,
+    });
+    const skuProduct = {
+      id: 'prod-sku',
+      inventoryMode: 'VARIANT',
+      name: 'Tableware Piece',
+      category: 'Tableware',
+      variants: [{ id: 'v-c', sku: 'TW-CUST-99' }],
+      images: [],
+    };
+    assert.equal(findMatchingPersistedProductForDraft([skuProduct], skuSnapshot)?.matchReason, 'custom_sku');
+
+    const imgSnapshot = createDraftSubmissionSnapshot({
+      payload: {
+        name: 'Photo Draft',
+        category: 'Tableware',
+        imageAssetIds: ['img-uuid-123'],
+        variants: [{ attributes: {}, price: '500.00', stock: 2 }],
+      },
+      submittedAtMs: now,
+    });
+    const imgProduct = {
+      id: 'prod-img',
+      inventoryMode: 'VARIANT',
+      name: 'Other Title',
+      category: 'Tableware',
+      variants: [],
+      images: [{ id: 'img-uuid-123' }],
+    };
+    assert.equal(findMatchingPersistedProductForDraft([imgProduct], imgSnapshot)?.matchReason, 'image_asset');
   });
 });

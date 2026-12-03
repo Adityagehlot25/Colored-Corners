@@ -5,6 +5,7 @@ import {
   classifySellerApiError,
   createSellerProduct,
   discardSellerProductImage,
+  fetchSellerInventory,
   fetchSellerProductById,
   updateProductById,
 } from '../../utils/sellerApi';
@@ -15,6 +16,8 @@ import {
   buildUpdateProductPayload,
   computeEditorVariantSummary,
   computeRemovedVariantIds,
+  createDraftSubmissionSnapshot,
+  findMatchingPersistedProductForDraft,
   hydrateEditorStateFromProduct,
   validateEditorForm,
 } from '../../utils/productEditor';
@@ -69,6 +72,8 @@ function SellerProductEditorInner({ id }) {
   const {
     upsertInventoryProduct,
     refreshInventory,
+    getAuthEpoch,
+    isWorkspaceSessionCurrent,
     handleSessionFailure,
     registerNavigationGuard,
   } = useOutletContext();
@@ -87,23 +92,53 @@ function SellerProductEditorInner({ id }) {
   const [saveError, setSaveError] = useState({ kind: '', message: '' });
   const [isSaving, setIsSaving] = useState(false);
   const [uncertainOutcome, setUncertainOutcome] = useState(false);
+  const [reconcileState, setReconcileState] = useState({
+    status: 'idle',
+    matchedProduct: null,
+    message: '',
+    checkedCount: 0,
+    confirmNoMatchResume: false,
+  });
   const [showConflictReloadConfirm, setShowConflictReloadConfirm] = useState(false);
 
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState(null);
   const [isCleaningUpLeave, setIsCleaningUpLeave] = useState(false);
 
+  const isMountedRef = useRef(true);
   const submitLockRef = useRef(false);
   const saveGenRef = useRef(0);
   const loadGenRef = useRef(0);
   const allowImmediateLeaveRef = useRef(false);
   const formStateRef = useRef(formState);
+  const uncertainOutcomeRef = useRef(uncertainOutcome);
+  const saveErrorKindRef = useRef(saveError.kind);
+  const pendingCreationSnapshotRef = useRef(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const saveGen = saveGenRef;
+    const loadGen = loadGenRef;
+    return () => {
+      isMountedRef.current = false;
+      saveGen.current += 1;
+      loadGen.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     formStateRef.current = formState;
   }, [formState]);
 
+  useEffect(() => {
+    uncertainOutcomeRef.current = uncertainOutcome;
+  }, [uncertainOutcome]);
+
+  useEffect(() => {
+    saveErrorKindRef.current = saveError.kind;
+  }, [saveError.kind]);
+
   const loadProduct = useCallback(
-    async ({ signal } = {}) => {
+    async ({ signal, discardUnattachedAfterConfirm = false } = {}) => {
       if (!id) return;
       const token = localStorage.getItem('token');
       if (!token) {
@@ -111,16 +146,37 @@ function SellerProductEditorInner({ id }) {
         return;
       }
 
+      const shouldDiscardConfirmedUnattached =
+        Boolean(discardUnattachedAfterConfirm) &&
+        !uncertainOutcomeRef.current &&
+        saveErrorKindRef.current === 'stale_conflict';
+      const unattachedCandidateIds = shouldDiscardConfirmedUnattached
+        ? collectUnattachedUploadedIds(formStateRef.current.galleryItems)
+        : [];
+
       const reqGen = ++loadGenRef.current;
+      const loadEpoch = getAuthEpoch ? getAuthEpoch() : null;
       setLoadStatus('loading');
       setLoadError('');
       setSaveError({ kind: '', message: '' });
       setUncertainOutcome(false);
+      setReconcileState({
+        status: 'idle',
+        matchedProduct: null,
+        message: '',
+        checkedCount: 0,
+        confirmNoMatchResume: false,
+      });
       setShowConflictReloadConfirm(false);
 
       try {
         const product = await fetchSellerProductById({ token, productId: id, signal });
-        if (reqGen !== loadGenRef.current || token !== localStorage.getItem('token')) return;
+        const sessionStillCurrent = isWorkspaceSessionCurrent
+          ? isWorkspaceSessionCurrent({ authEpoch: loadEpoch, token })
+          : token === localStorage.getItem('token');
+        if (!isMountedRef.current || reqGen !== loadGenRef.current || !sessionStillCurrent) {
+          return;
+        }
 
         if (product.inventoryMode === 'LEGACY') {
           setInitialProduct(product);
@@ -133,11 +189,40 @@ function SellerProductEditorInner({ id }) {
         setHasEdits(false);
         setValidationResult({ fieldErrors: {}, variantErrors: {}, summaryErrors: [] });
         setLoadStatus('ready');
+
+        if (unattachedCandidateIds.length > 0) {
+          const attachedOnServerIds = new Set(
+            (Array.isArray(product.images) ? product.images : [])
+              .map((img) => img?.id)
+              .filter(Boolean)
+          );
+          const confirmedUnattachedIds = unattachedCandidateIds.filter(
+            (assetId) => assetId && !attachedOnServerIds.has(assetId)
+          );
+          if (confirmedUnattachedIds.length > 0) {
+            void (async () => {
+              for (const imageId of confirmedUnattachedIds) {
+                const currentToken = localStorage.getItem('token');
+                const stillValid = isWorkspaceSessionCurrent
+                  ? isWorkspaceSessionCurrent({ authEpoch: loadEpoch, token: currentToken })
+                  : Boolean(currentToken);
+                if (!stillValid) break;
+                try {
+                  await discardSellerProductImage({ token: currentToken, imageId });
+                } catch {
+                  // Best-effort cleanup; backend ownership & media:cleanup handle rejections/leftovers
+                }
+              }
+            })();
+          }
+        }
       } catch (err) {
         const preliminary = classifySellerApiError(err, 'Failed to load product.');
         if (
+          !isMountedRef.current ||
           preliminary.kind === 'canceled' ||
           reqGen !== loadGenRef.current ||
+          (loadEpoch !== null && getAuthEpoch && getAuthEpoch() !== loadEpoch) ||
           token !== localStorage.getItem('token')
         ) {
           return;
@@ -148,7 +233,7 @@ function SellerProductEditorInner({ id }) {
         setLoadError(classified.message);
       }
     },
-    [handleSessionFailure, id]
+    [getAuthEpoch, handleSessionFailure, id, isWorkspaceSessionCurrent]
   );
 
   useEffect(() => {
@@ -187,7 +272,7 @@ function SellerProductEditorInner({ id }) {
 
   const performDiscardAndNavigate = useCallback(
     async (targetPath) => {
-      if (submitLockRef.current || isSaving) return;
+      if (submitLockRef.current || isSaving || uncertainOutcomeRef.current) return;
       const idsToDiscard = collectUnattachedUploadedIds(formStateRef.current.galleryItems);
       const token = localStorage.getItem('token');
 
@@ -200,6 +285,7 @@ function SellerProductEditorInner({ id }) {
             // Best-effort cleanup; backend maintenance handles leftover READY assets
           }
         }
+        if (!isMountedRef.current) return;
         setIsCleaningUpLeave(false);
       }
 
@@ -217,12 +303,14 @@ function SellerProductEditorInner({ id }) {
 
   const navigateWithoutDiscardingUploads = useCallback(
     (targetPath) => {
+      const epoch = getAuthEpoch ? getAuthEpoch() : null;
+      const token = localStorage.getItem('token');
       allowImmediateLeaveRef.current = true;
       setPendingLeaveTarget(null);
-      refreshInventory?.();
+      refreshInventory?.({ expectedEpoch: epoch, expectedToken: token });
       navigate(targetPath);
     },
-    [navigate, refreshInventory]
+    [getAuthEpoch, navigate, refreshInventory]
   );
 
   const attemptNavigate = useCallback(
@@ -268,6 +356,82 @@ function SellerProductEditorInner({ id }) {
     setShowConflictReloadConfirm(false);
     setFormState((prev) => (typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }));
   }, []);
+
+  const handleReconcileCreation = async () => {
+    if (isEditMode || !uncertainOutcome || reconcileState.status === 'checking') return;
+    const token = localStorage.getItem('token');
+    if (!token) {
+      handleSessionFailure({ response: { status: 401 } }, 'Authentication required.', token);
+      return;
+    }
+
+    const reqEpoch = getAuthEpoch ? getAuthEpoch() : null;
+    const reqGen = ++loadGenRef.current;
+
+    setReconcileState({
+      status: 'checking',
+      matchedProduct: null,
+      message: '',
+      checkedCount: 0,
+      confirmNoMatchResume: false,
+    });
+
+    try {
+      const freshInventory = await fetchSellerInventory({ token });
+      const sessionStillCurrent = isWorkspaceSessionCurrent
+        ? isWorkspaceSessionCurrent({ authEpoch: reqEpoch, token })
+        : token === localStorage.getItem('token');
+      if (!isMountedRef.current || reqGen !== loadGenRef.current || !sessionStillCurrent) {
+        return;
+      }
+
+      const match = findMatchingPersistedProductForDraft(
+        freshInventory,
+        pendingCreationSnapshotRef.current
+      );
+
+      if (match?.product) {
+        upsertInventoryProduct?.(match.product, { expectedEpoch: reqEpoch, expectedToken: token });
+        setReconcileState({
+          status: 'matched',
+          matchedProduct: match.product,
+          checkedCount: freshInventory.length,
+          confirmNoMatchResume: false,
+          message: `Found saved draft "${match.product.name}" (${match.product.sku}) in your inventory. Open it to continue without creating a duplicate.`,
+        });
+      } else {
+        refreshInventory?.({ expectedEpoch: reqEpoch, expectedToken: token });
+        setReconcileState({
+          status: 'not_found',
+          matchedProduct: null,
+          checkedCount: freshInventory.length,
+          confirmNoMatchResume: false,
+          message: `Checked ${freshInventory.length} product${freshInventory.length === 1 ? '' : 's'} in My Products: no matching draft was found yet. Note: creation requests do not use server-side idempotency keys, so confirm below before retrying.`,
+        });
+      }
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        reqGen !== loadGenRef.current ||
+        (reqEpoch !== null && getAuthEpoch && getAuthEpoch() !== reqEpoch)
+      ) {
+        return;
+      }
+      const { handled, classified } = handleSessionFailure(
+        err,
+        'Could not check your saved inventory right now.',
+        token
+      );
+      if (handled) return;
+      setReconcileState({
+        status: 'error',
+        matchedProduct: null,
+        checkedCount: 0,
+        confirmNoMatchResume: false,
+        message: classified.message,
+      });
+    }
+  };
 
   const summary = useMemo(
     () =>
@@ -329,34 +493,52 @@ function SellerProductEditorInner({ id }) {
     }
 
     const saveGen = ++saveGenRef.current;
+    const saveEpoch = getAuthEpoch ? getAuthEpoch() : null;
     submitLockRef.current = true;
     setIsSaving(true);
     setSaveError({ kind: '', message: '' });
     setShowConflictReloadConfirm(false);
 
     try {
-      const savedProduct = isEditMode
-        ? await updateProductById({
-            token,
-            productId: id,
-            payload: buildUpdateProductPayload({ initialProduct, state: formState }),
-          })
-        : await createSellerProduct({
-            token,
-            payload: buildCreateProductPayload(formState),
-          });
+      let savedProduct;
+      if (isEditMode) {
+        savedProduct = await updateProductById({
+          token,
+          productId: id,
+          payload: buildUpdateProductPayload({ initialProduct, state: formState }),
+        });
+      } else {
+        const createPayload = buildCreateProductPayload(formState);
+        pendingCreationSnapshotRef.current = createDraftSubmissionSnapshot({
+          payload: createPayload,
+          submittedAtMs: Date.now(),
+        });
+        savedProduct = await createSellerProduct({
+          token,
+          payload: createPayload,
+        });
+      }
 
-      if (saveGen !== saveGenRef.current || token !== localStorage.getItem('token')) {
+      const sessionStillCurrent = isWorkspaceSessionCurrent
+        ? isWorkspaceSessionCurrent({ authEpoch: saveEpoch, token })
+        : token === localStorage.getItem('token');
+
+      if (!isMountedRef.current || saveGen !== saveGenRef.current || !sessionStillCurrent) {
         return;
       }
 
-      upsertInventoryProduct?.(savedProduct);
-      refreshInventory?.();
+      pendingCreationSnapshotRef.current = null;
+      upsertInventoryProduct?.(savedProduct, { expectedEpoch: saveEpoch, expectedToken: token });
+      refreshInventory?.({ expectedEpoch: saveEpoch, expectedToken: token });
       allowImmediateLeaveRef.current = true;
       toast.success(isEditMode ? 'Draft product updated!' : 'Draft product created!');
       navigate('/seller/products');
     } catch (err) {
-      if (saveGen !== saveGenRef.current) {
+      if (
+        !isMountedRef.current ||
+        saveGen !== saveGenRef.current ||
+        (saveEpoch !== null && getAuthEpoch && getAuthEpoch() !== saveEpoch)
+      ) {
         return;
       }
       const { handled, classified } = handleSessionFailure(
@@ -369,13 +551,20 @@ function SellerProductEditorInner({ id }) {
         return;
       }
 
-      if (classified.kind === 'uncertain') {
+      if (classified.kind === 'uncertain' || classified.kind === 'server' || classified.committed) {
         setUncertainOutcome(true);
+        setReconcileState({
+          status: 'idle',
+          matchedProduct: null,
+          message: '',
+          checkedCount: 0,
+          confirmNoMatchResume: false,
+        });
       }
       setSaveError({ kind: classified.kind, message: classified.message });
       toast.error(classified.message);
     } finally {
-      if (saveGen === saveGenRef.current) {
+      if (isMountedRef.current && saveGen === saveGenRef.current) {
         submitLockRef.current = false;
         setIsSaving(false);
       }
@@ -520,6 +709,8 @@ function SellerProductEditorInner({ id }) {
             legacyReplaceError={validationResult.fieldErrors.confirmLegacyReplace}
             galleryError={validationResult.fieldErrors.gallery}
             isDisabled={isFormDisabled}
+            getAuthEpoch={getAuthEpoch}
+            isWorkspaceSessionCurrent={isWorkspaceSessionCurrent}
             onSessionFailure={handleSessionFailure}
             onAfterGalleryChange={() => setHasEdits(true)}
           />
@@ -617,12 +808,12 @@ function SellerProductEditorInner({ id }) {
                     ) : (
                       <div className="rounded-lg border border-[#9A3424]/30 bg-white p-2.5 space-y-2 text-[#3A332B]">
                         <p className="text-[11px] leading-relaxed">
-                          Reloading the latest saved product will discard your unsaved edits on this page. Continue?
+                          Reloading the latest saved product will discard your unsaved edits on this page (any newly uploaded unattached images will be cleaned up). Continue?
                         </p>
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() => loadProduct()}
+                            onClick={() => loadProduct({ discardUnattachedAfterConfirm: true })}
                             className="px-2.5 py-1 rounded-md bg-[#9A3424] text-white font-semibold hover:opacity-90 cursor-pointer"
                           >
                             Discard Edits & Reload
@@ -641,38 +832,127 @@ function SellerProductEditorInner({ id }) {
                 )}
 
                 {uncertainOutcome && (
-                  <div className="space-y-2 pt-0.5">
+                  <div className="space-y-2.5 pt-0.5">
                     <p className="text-[11px] text-[#3A332B] leading-relaxed">
-                      Submission is locked to prevent duplicate writes until you verify whether your save completed.
+                      Submission is locked to prevent duplicate writes until you reconcile against persisted backend state. Any uploaded images remain preserved.
                     </p>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => navigateWithoutDiscardingUploads('/seller/products')}
-                        className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer"
-                      >
-                        Check My Products
-                      </button>
-                      {isEditMode && (
+
+                    {isEditMode ? (
+                      <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
                           onClick={() => loadProduct()}
+                          className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer"
+                        >
+                          Reload Authoritative Product
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigateWithoutDiscardingUploads('/seller/products')}
                           className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] font-semibold hover:bg-[#FAF4E8] cursor-pointer"
                         >
-                          Reload Latest Product
+                          Check My Products
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setUncertainOutcome(false);
-                          setSaveError({ kind: '', message: '' });
-                        }}
-                        className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-[#5C5140] hover:bg-[#FAF4E8] cursor-pointer"
-                      >
-                        Unlock Form
-                      </button>
-                    </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={reconcileState.status === 'checking'}
+                            onClick={handleReconcileCreation}
+                            className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                          >
+                            {reconcileState.status === 'checking'
+                              ? 'Checking Saved Inventory...'
+                              : 'Reconcile Against Saved Inventory'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => navigateWithoutDiscardingUploads('/seller/products')}
+                            className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] font-semibold hover:bg-[#FAF4E8] cursor-pointer"
+                          >
+                            Check My Products
+                          </button>
+                        </div>
+
+                        {reconcileState.status === 'matched' && reconcileState.matchedProduct && (
+                          <div className="rounded-lg border border-[#C2D4B8] bg-[#E8EFE3]/80 p-2.5 space-y-2 text-[#2F5233]">
+                            <p className="text-[11px] font-medium leading-relaxed">
+                              {reconcileState.message}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigateWithoutDiscardingUploads(
+                                    `/seller/products/${reconcileState.matchedProduct.id}/edit`
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-md bg-[#2F5233] text-white font-semibold hover:opacity-90 cursor-pointer"
+                              >
+                                Edit Saved Draft
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => navigateWithoutDiscardingUploads('/seller/products')}
+                                className="px-2.5 py-1 rounded-md border border-[#C2D4B8] bg-white text-[#2F5233] font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                              >
+                                Open My Products
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {reconcileState.status === 'not_found' && (
+                          <div className="rounded-lg border border-[#DBD0BC] bg-white p-2.5 space-y-2 text-[#3A332B]">
+                            <p className="text-[11px] leading-relaxed">
+                              {reconcileState.message}
+                            </p>
+                            <label className="inline-flex items-start gap-2 text-[11px] text-[#3A332B] cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={reconcileState.confirmNoMatchResume}
+                                onChange={(e) =>
+                                  setReconcileState((prev) => ({
+                                    ...prev,
+                                    confirmNoMatchResume: e.target.checked,
+                                  }))
+                                }
+                                className="mt-0.5 accent-[#5C5140]"
+                              />
+                              <span>
+                                I verified My Products and confirm this draft was not created yet.
+                              </span>
+                            </label>
+                            <button
+                              type="button"
+                              disabled={!reconcileState.confirmNoMatchResume}
+                              onClick={() => {
+                                setUncertainOutcome(false);
+                                setSaveError({ kind: '', message: '' });
+                                setReconcileState({
+                                  status: 'idle',
+                                  matchedProduct: null,
+                                  message: '',
+                                  checkedCount: 0,
+                                  confirmNoMatchResume: false,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-md border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] font-semibold hover:bg-[#DBD0BC]/50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              Resume Editing Draft
+                            </button>
+                          </div>
+                        )}
+
+                        {reconcileState.status === 'error' && reconcileState.message && (
+                          <p className="text-[11px] text-[#9A3424] font-medium">
+                            {reconcileState.message}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

@@ -129,7 +129,10 @@ exports.createProduct = async (req, res) => {
     return res.status(201).json(createdProduct);
   } catch (error) {
     if (error.isAppError) {
-      return res.status(error.status).json({ message: error.message });
+      return res.status(error.status).json({
+        message: error.message,
+        ...(error.committed ? { committed: true } : {}),
+      });
     }
     console.error('Create Product Error:', error);
     return res.status(500).json({ message: 'Failed to create product.' });
@@ -147,7 +150,10 @@ exports.updateProduct = async (req, res) => {
     return res.status(200).json(updatedProduct);
   } catch (error) {
     if (error.isAppError) {
-      return res.status(error.status).json({ message: error.message });
+      return res.status(error.status).json({
+        message: error.message,
+        ...(error.committed ? { committed: true } : {}),
+      });
     }
     console.error('Update Product Error:', error);
     return res.status(500).json({ message: 'Failed to update product.' });

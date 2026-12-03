@@ -36,10 +36,11 @@ const {
 } = require('../utils/skuGenerator');
 
 class AppError extends Error {
-  constructor(status, message) {
+  constructor(status, message, { committed = false } = {}) {
     super(message);
     this.status = status;
     this.isAppError = true;
+    this.committed = committed;
   }
 }
 
@@ -292,10 +293,15 @@ async function reconcileProductImagesInTransaction({
   product.imgs = nextImgs;
   product.imageMode = IMAGE_MODES.MANAGED;
 
-  return { detachedImageIds };
+  return { detachedImageIds, attachedImages: targetImages };
 }
 
-async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
+async function createManagedProduct({
+  sellerId,
+  payload,
+  skuGenerator = {},
+  retrieveProduct = getSellerProductById,
+}) {
   const validation = validateCreateProductPayload(payload);
   if (!validation.ok) {
     throw new AppError(validation.status, validation.message);
@@ -311,8 +317,11 @@ async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
   const genBaseCode = skuGenerator.generateBaseVariantCode || generateBaseVariantCode;
   const genVarSku = skuGenerator.generateVariantSku || generateVariantSku;
 
+  let committedResult = null;
+
   for (let attempt = 1; attempt <= MAX_AUTO_SKU_RETRIES; attempt += 1) {
     const transaction = await sequelize.transaction();
+    let hasCommitted = false;
     try {
       // Explicit cross-table pre-check for user-provided custom SKUs
       if (customSkus.length > 0) {
@@ -365,8 +374,9 @@ async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
         { transaction }
       );
 
+      let attachedImages = [];
       if (validated.imageAssetIds !== undefined) {
-        await reconcileProductImagesInTransaction({
+        const imgResult = await reconcileProductImagesInTransaction({
           product: createdProduct,
           imageAssetIds: validated.imageAssetIds,
           sellerId,
@@ -374,24 +384,32 @@ async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
           transaction,
           isNewProduct: true,
         });
+        attachedImages = imgResult.attachedImages || [];
         await createdProduct.save({ transaction });
       }
 
       const batchTimestamp = Date.now();
-      await ProductVariant.bulkCreate(
+      const createdVariants = await ProductVariant.bulkCreate(
         variantRows.map((v, idx) => ({
           ...v,
           productId: createdProduct.id,
           createdAt: new Date(batchTimestamp + idx),
           updatedAt: new Date(batchTimestamp + idx),
         })),
-        { transaction }
+        { transaction, returning: true }
       );
 
       await transaction.commit();
-      return await getSellerProductById({ productId: createdProduct.id, sellerId });
+      hasCommitted = true;
+
+      createdProduct.setDataValue('variants', createdVariants);
+      createdProduct.setDataValue('images', attachedImages);
+      committedResult = createdProduct;
+      break;
     } catch (error) {
-      await transaction.rollback();
+      if (!hasCommitted && !transaction.finished) {
+        await transaction.rollback();
+      }
 
       if (error.isAppError) {
         throw error;
@@ -417,15 +435,44 @@ async function createManagedProduct({ sellerId, payload, skuGenerator = {} }) {
     }
   }
 
-  throw new AppError(409, 'Unable to allocate unique SKUs after multiple attempts. Please retry.');
+  if (!committedResult) {
+    throw new AppError(409, 'Unable to allocate unique SKUs after multiple attempts. Please retry.');
+  }
+
+  try {
+    return await retrieveProduct({ productId: committedResult.id, sellerId });
+  } catch (readErr) {
+    console.warn(
+      `Post-commit retrieval failed for created product ${committedResult.id}:`,
+      readErr.message
+    );
+    if (committedResult && committedResult.id) {
+      return committedResult;
+    }
+    throw new AppError(
+      503,
+      'Product was created, but the saved record could not be loaded right now. Check My Products before retrying.',
+      { committed: true }
+    );
+  }
 }
 
-async function updateManagedProduct({ productId, sellerId, payload }) {
+async function updateManagedProduct({
+  productId,
+  sellerId,
+  payload,
+  retrieveProduct = getSellerProductById,
+}) {
   if (!isValidUuid(productId)) {
     throw new AppError(400, 'Invalid product ID format.');
   }
 
   const transaction = await sequelize.transaction();
+  let hasCommitted = false;
+  let committedProductId = null;
+  let postCommitDetachedIds = [];
+  let fallbackSnapshot = null;
+
   try {
     const product = await Product.findOne({
       where: { id: productId, sellerId },
@@ -647,9 +694,10 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
         await variantRecord.save({ transaction });
       }
 
-      if (rowsToInsert.length > 0) {
-        await ProductVariant.bulkCreate(rowsToInsert, { transaction });
-      }
+      const insertedVariants =
+        rowsToInsert.length > 0
+          ? await ProductVariant.bulkCreate(rowsToInsert, { transaction, returning: true })
+          : [];
 
       // Update allowed parent fields & derived compatibility columns
       if (parentUpdates.name !== undefined) product.name = parentUpdates.name;
@@ -664,6 +712,10 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
       if (parentUpdates.status !== undefined) product.status = parentUpdates.status;
 
       let detachedImageIds = [];
+      let attachedImages =
+        product.imageMode === IMAGE_MODES.LEGACY && parentUpdates.imageAssetIds === undefined
+          ? []
+          : null;
       if (parentUpdates.imageAssetIds !== undefined) {
         const imgResult = await reconcileProductImagesInTransaction({
           product,
@@ -673,6 +725,7 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
           transaction,
         });
         detachedImageIds = imgResult.detachedImageIds;
+        attachedImages = imgResult.attachedImages || [];
       }
 
       product.price = derived.price;
@@ -681,73 +734,90 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
 
       await product.save({ transaction });
       await transaction.commit();
+      hasCommitted = true;
 
-      if (detachedImageIds.length > 0) {
-        await safelyDeletePendingImages(detachedImageIds).catch(() => {});
+      committedProductId = product.id;
+      postCommitDetachedIds = detachedImageIds;
+      if (attachedImages !== null) {
+        const committedVariants = [
+          ...existingVariants.filter((v) => !removeSet.has(v.id)),
+          ...insertedVariants,
+        ].sort(
+          (a, b) =>
+            new Date(a.createdAt) - new Date(b.createdAt) ||
+            String(a.id).localeCompare(String(b.id))
+        );
+        product.setDataValue('variants', committedVariants);
+        product.setDataValue('images', attachedImages);
+        fallbackSnapshot = product;
       }
-
-      return await getSellerProductById({ productId: product.id, sellerId });
-    }
-
-    // --- LEGACY PRODUCT UPDATE PATH ---
-    const validation = validateUpdateLegacyProductPayload(payload, product);
-    if (!validation.ok) {
-      await transaction.rollback();
-      throw new AppError(validation.status, validation.message);
-    }
-
-    const { updates, expectedUpdatedAt } = validation.value;
-
-    if (expectedUpdatedAt !== null) {
-      if (new Date(expectedUpdatedAt).getTime() !== new Date(product.updatedAt).getTime()) {
+    } else {
+      // --- LEGACY PRODUCT UPDATE PATH ---
+      const validation = validateUpdateLegacyProductPayload(payload, product);
+      if (!validation.ok) {
         await transaction.rollback();
-        throw new AppError(409, 'Product has been modified since it was loaded. Please refresh and try again.');
+        throw new AppError(validation.status, validation.message);
+      }
+
+      const { updates, expectedUpdatedAt } = validation.value;
+
+      if (expectedUpdatedAt !== null) {
+        if (new Date(expectedUpdatedAt).getTime() !== new Date(product.updatedAt).getTime()) {
+          await transaction.rollback();
+          throw new AppError(409, 'Product has been modified since it was loaded. Please refresh and try again.');
+        }
+      }
+
+      if (updates.sku !== undefined && updates.sku !== product.sku) {
+        await ensureSkusNotInUseAcrossTables([updates.sku], {
+          transaction,
+          excludeProductId: product.id,
+        });
+      }
+
+      if (updates.name !== undefined) product.name = updates.name;
+      if (updates.desc !== undefined) product.desc = updates.desc;
+      if (updates.sku !== undefined) product.sku = updates.sku;
+      if (updates.price !== undefined) product.price = updates.price;
+      if (updates.pStock !== undefined) product.pStock = updates.pStock;
+      if (updates.category !== undefined) product.category = updates.category;
+      if (updates.status !== undefined) product.status = updates.status;
+      if (updates.isPre !== undefined) product.isPre = updates.isPre;
+      if (updates.isFinalSale !== undefined) product.isFinalSale = updates.isFinalSale;
+      if (updates.imgs !== undefined) product.imgs = updates.imgs;
+      if (updates.facetsPatch !== undefined) {
+        product.facets = mergeFacetsSafely(product.facets, updates.facetsPatch);
+      }
+
+      let legacyDetachedImageIds = [];
+      let legacyAttachedImages =
+        product.imageMode === IMAGE_MODES.LEGACY && updates.imageAssetIds === undefined ? [] : null;
+      if (updates.imageAssetIds !== undefined) {
+        const imgResult = await reconcileProductImagesInTransaction({
+          product,
+          imageAssetIds: updates.imageAssetIds,
+          sellerId,
+          retainLegacyImgs: updates.retainLegacyImgs,
+          transaction,
+        });
+        legacyDetachedImageIds = imgResult.detachedImageIds;
+        legacyAttachedImages = imgResult.attachedImages || [];
+      }
+
+      await product.save({ transaction });
+      await transaction.commit();
+      hasCommitted = true;
+
+      committedProductId = product.id;
+      postCommitDetachedIds = legacyDetachedImageIds;
+      if (legacyAttachedImages !== null) {
+        product.setDataValue('variants', []);
+        product.setDataValue('images', legacyAttachedImages);
+        fallbackSnapshot = product;
       }
     }
-
-    if (updates.sku !== undefined && updates.sku !== product.sku) {
-      await ensureSkusNotInUseAcrossTables([updates.sku], {
-        transaction,
-        excludeProductId: product.id,
-      });
-    }
-
-    if (updates.name !== undefined) product.name = updates.name;
-    if (updates.desc !== undefined) product.desc = updates.desc;
-    if (updates.sku !== undefined) product.sku = updates.sku;
-    if (updates.price !== undefined) product.price = updates.price;
-    if (updates.pStock !== undefined) product.pStock = updates.pStock;
-    if (updates.category !== undefined) product.category = updates.category;
-    if (updates.status !== undefined) product.status = updates.status;
-    if (updates.isPre !== undefined) product.isPre = updates.isPre;
-    if (updates.isFinalSale !== undefined) product.isFinalSale = updates.isFinalSale;
-    if (updates.imgs !== undefined) product.imgs = updates.imgs;
-    if (updates.facetsPatch !== undefined) {
-      product.facets = mergeFacetsSafely(product.facets, updates.facetsPatch);
-    }
-
-    let legacyDetachedImageIds = [];
-    if (updates.imageAssetIds !== undefined) {
-      const imgResult = await reconcileProductImagesInTransaction({
-        product,
-        imageAssetIds: updates.imageAssetIds,
-        sellerId,
-        retainLegacyImgs: updates.retainLegacyImgs,
-        transaction,
-      });
-      legacyDetachedImageIds = imgResult.detachedImageIds;
-    }
-
-    await product.save({ transaction });
-    await transaction.commit();
-
-    if (legacyDetachedImageIds.length > 0) {
-      await safelyDeletePendingImages(legacyDetachedImageIds).catch(() => {});
-    }
-
-    return await getSellerProductById({ productId: product.id, sellerId });
   } catch (error) {
-    if (!transaction.finished) {
+    if (!hasCommitted && !transaction.finished) {
       await transaction.rollback();
     }
 
@@ -764,6 +834,27 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
     }
 
     throw error;
+  }
+
+  if (postCommitDetachedIds.length > 0) {
+    await safelyDeletePendingImages(postCommitDetachedIds).catch(() => {});
+  }
+
+  try {
+    return await retrieveProduct({ productId: committedProductId, sellerId });
+  } catch (readErr) {
+    console.warn(
+      `Post-commit retrieval failed for updated product ${committedProductId}:`,
+      readErr.message
+    );
+    if (fallbackSnapshot) {
+      return fallbackSnapshot;
+    }
+    throw new AppError(
+      503,
+      'Product changes were saved, but the updated record could not be loaded right now. Check My Products to verify.',
+      { committed: true }
+    );
   }
 }
 
