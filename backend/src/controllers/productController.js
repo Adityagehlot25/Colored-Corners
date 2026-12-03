@@ -1,99 +1,166 @@
 const { Op } = require('sequelize');
-const { sequelize, Product } = require('../models');
+const { sequelize, Product, ProductVariant } = require('../models');
+const { INVENTORY_MODES } = require('../constants/productConstants');
+const { isValidUuid } = require('../validators/productValidator');
+const productService = require('../services/productService');
 
-// 1. PUBLIC: Get all active products with Search, Filters, and Out-of-Stock sorting (BR-SRCH-01)
+// 1. PUBLIC: Get all active legacy products with Search, Filters, and Out-of-Stock sorting (BR-SRCH-01)
 exports.getAllProducts = async (req, res) => {
   try {
     const { q, category } = req.query;
-    const whereClause = { status: 'ACTIVE' };
+    const whereClause = {
+      status: 'ACTIVE',
+      inventoryMode: INVENTORY_MODES.LEGACY,
+    };
 
-    if (category && category !== 'All') {
+    if (typeof category === 'string' && category && category !== 'All') {
       whereClause.category = category;
     }
 
-    if (q) {
+    if (typeof q === 'string' && q.trim()) {
+      const sanitizedQuery = q.trim().slice(0, 100);
       whereClause[Op.or] = [
-        { name: { [Op.iLike]: `%${q}%` } },
-        { desc: { [Op.iLike]: `%${q}%` } },
-        { sku: { [Op.iLike]: `%${q}%` } }
+        { name: { [Op.iLike]: `%${sanitizedQuery}%` } },
+        { desc: { [Op.iLike]: `%${sanitizedQuery}%` } },
+        { sku: { [Op.iLike]: `%${sanitizedQuery}%` } },
       ];
     }
 
     const products = await Product.findAll({
       where: whereClause,
       order: [
-        [sequelize.literal('"pStock" > 0'), 'DESC'], // True (In Stock) comes before False (Out of stock)
-        ['createdAt', 'DESC']
-      ]
+        [sequelize.literal('"pStock" > 0'), 'DESC'],
+        ['createdAt', 'DESC'],
+      ],
     });
 
-    res.status(200).json(products);
+    return res.status(200).json(products);
   } catch (error) {
     console.error('Search Engine Error:', error);
-    res.status(500).json({ message: 'Failed to fetch the catalogue.' });
+    return res.status(500).json({ message: 'Failed to fetch the catalogue.' });
   }
 };
 
-// 2. PUBLIC: Get a single product by ID (For the Product Detail Page)
+// 2. PUBLIC: Get a single legacy non-draft product by ID
 exports.getProductById = async (req, res) => {
   try {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(req.params.id);
-    if (!isUuid) {
+    if (!isValidUuid(req.params.id)) {
       return res.status(404).json({ message: 'Product not found.' });
     }
-    const product = await Product.findByPk(req.params.id);
-    if (!product) return res.status(404).json({ message: 'Product not found.' });
-    res.status(200).json(product);
+
+    const product = await Product.findOne({
+      where: {
+        id: req.params.id,
+        inventoryMode: INVENTORY_MODES.LEGACY,
+        status: { [Op.ne]: 'DRAFT' },
+      },
+    });
+
+    if (!product) {
+      return res.status(404).json({ message: 'Product not found.' });
+    }
+
+    return res.status(200).json(product);
   } catch (error) {
     console.error('Error in getProductById:', error);
-    res.status(500).json({ message: 'Failed to fetch product details.' });
+    return res.status(500).json({ message: 'Failed to fetch product details.' });
   }
 };
 
-// 3. PROTECTED: Get only the logged-in seller's inventory
+// 3. PROTECTED: Get only the logged-in seller's inventory (with variants included)
 exports.getSellerInventory = async (req, res) => {
   try {
-    const products = await Product.findAll({ 
+    const products = await Product.findAll({
       where: { sellerId: req.user.id },
-      order: [['createdAt', 'DESC']]
+      include: [
+        {
+          model: ProductVariant,
+          as: 'variants',
+          required: false,
+        },
+      ],
+      order: [
+        ['createdAt', 'DESC'],
+        [{ model: ProductVariant, as: 'variants' }, 'createdAt', 'ASC'],
+        [{ model: ProductVariant, as: 'variants' }, 'id', 'ASC'],
+      ],
     });
-    res.status(200).json(products);
+
+    return res.status(200).json(products);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to fetch inventory.' });
+    console.error('Seller Inventory Fetch Error:', error);
+    return res.status(500).json({ message: 'Failed to fetch inventory.' });
   }
 };
 
-// 4. PROTECTED: Create a new product
+// 4. PROTECTED: Get private seller product detail with variants
+exports.getSellerProductById = async (req, res) => {
+  try {
+    const product = await productService.getSellerProductById({
+      productId: req.params.id,
+      sellerId: req.user.id,
+    });
+    return res.status(200).json(product);
+  } catch (error) {
+    if (error.isAppError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    console.error('Seller Product Detail Error:', error);
+    return res.status(500).json({ message: 'Failed to fetch product details.' });
+  }
+};
+
+// 5. PROTECTED: Create a new variant-managed draft product
 exports.createProduct = async (req, res) => {
   try {
-    const productData = { ...req.body, sellerId: req.user.id };
-    const newProduct = await Product.create(productData);
-    res.status(201).json(newProduct);
+    const createdProduct = await productService.createManagedProduct({
+      sellerId: req.user.id,
+      payload: req.body,
+    });
+    return res.status(201).json(createdProduct);
   } catch (error) {
-    if (error.name === 'SequelizeUniqueConstraintError') {
-      return res.status(409).json({ message: 'A product with this SKU already exists.' });
+    if (error.isAppError) {
+      return res.status(error.status).json({ message: error.message });
     }
-    res.status(500).json({ message: 'Failed to create product.' });
+    console.error('Create Product Error:', error);
+    return res.status(500).json({ message: 'Failed to create product.' });
   }
 };
 
-// 5. PROTECTED: Update an existing product
+// 6. PROTECTED: Update an existing product and/or its variants
 exports.updateProduct = async (req, res) => {
   try {
-    const product = await Product.findOne({ 
-      where: { id: req.params.id, sellerId: req.user.id } // BR-CAT-03: Security check
+    const updatedProduct = await productService.updateManagedProduct({
+      productId: req.params.id,
+      sellerId: req.user.id,
+      payload: req.body,
     });
-    
-    if (!product) return res.status(404).json({ message: 'Product not found or unauthorized.' });
-
-    // BR-CAT-02: Prevent activation if stock is 0 and not a pre-order
-    if (req.body.status === 'ACTIVE' && req.body.pStock == 0 && !req.body.isPre) {
-      return res.status(400).json({ message: 'Cannot activate an item with 0 stock unless it is a Pre-order.' });
-    }
-
-    await product.update(req.body);
-    res.status(200).json(product);
+    return res.status(200).json(updatedProduct);
   } catch (error) {
-    res.status(500).json({ message: 'Failed to update product.' });
+    if (error.isAppError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    console.error('Update Product Error:', error);
+    return res.status(500).json({ message: 'Failed to update product.' });
+  }
+};
+
+// 7. PROTECTED: Safely delete an eligible draft product with no protected dependencies
+exports.deleteProduct = async (req, res) => {
+  try {
+    const result = await productService.deleteManagedProduct({
+      productId: req.params.id,
+      sellerId: req.user.id,
+    });
+    return res.status(200).json({
+      message: 'Product permanently deleted.',
+      ...result,
+    });
+  } catch (error) {
+    if (error.isAppError) {
+      return res.status(error.status).json({ message: error.message });
+    }
+    console.error('Delete Product Error:', error);
+    return res.status(500).json({ message: 'Failed to delete product.' });
   }
 };

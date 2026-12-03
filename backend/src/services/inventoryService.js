@@ -1,4 +1,5 @@
 const { sequelize, Product, OrderItem } = require('../models');
+const { INVENTORY_MODES } = require('../constants/productConstants');
 
 /**
  * Atomically deducts physical stock for an order.
@@ -38,6 +39,10 @@ exports.deductStockAtomically = async (orderId) => {
         throw new Error(`Product ${item.productId} no longer exists.`);
       }
 
+      if (product.inventoryMode !== INVENTORY_MODES.LEGACY) {
+        throw new Error(`Product ${product.name} uses variants and cannot be deducted by legacy inventory service.`);
+      }
+
       // 5. Concurrency Check: Ensure stock hasn't dropped below requested quantity
       if (!product.isPre && product.pStock < item.quantity) {
         throw new Error(`Insufficient stock for ${product.name}.`);
@@ -47,7 +52,8 @@ exports.deductStockAtomically = async (orderId) => {
       product.pStock -= item.quantity;
 
       // BR-CAT-02: If stock hits zero (and it's not a pre-order), mark it Out of Stock
-      if (product.pStock === 0 && !product.isPre) {
+      // Do not flip an unpublished DRAFT back to active/out-of-stock states.
+      if (product.pStock === 0 && !product.isPre && product.status === 'ACTIVE') {
         product.status = 'OUT_OF_STOCK';
       }
 

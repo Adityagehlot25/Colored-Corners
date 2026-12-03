@@ -7,7 +7,7 @@ const { checkoutLimiter } = require('../middlewares/rateLimiter');
 const ordCtrl = require('../controllers/orderController');
 const payCtrl = require('../controllers/paymentController'); // <-- NEW: The Money Handler
 
-const { protect, authorizeRoles } = require('../middlewares/authMiddleware');
+const { protect, requireInternalSeller } = require('../middlewares/authMiddleware');
 
 // --- CUSTOMER ROUTES ---
 
@@ -24,9 +24,9 @@ router.get('/history', protect, ordCtrl.getCustomerOrders);
 // --- SELLER / ADMIN ROUTES (Stay with Order Controller) ---
 
 // View all applicable orders based on RBAC isolation
-router.get('/seller', protect, authorizeRoles('SELLER', 'ADMIN'), ordCtrl.getSellerOrders);
+router.get('/seller', protect, requireInternalSeller, ordCtrl.getSellerOrders);
 
 // Update status (e.g., mark as SHIPPED to trigger shipping email)
-router.put('/:id/status', protect, authorizeRoles('SELLER', 'ADMIN'), ordCtrl.updateStatus);
+router.put('/:id/status', protect, requireInternalSeller, ordCtrl.updateStatus);
 
 module.exports = router;

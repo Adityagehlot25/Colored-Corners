@@ -4,74 +4,51 @@
 
 ## 1. Git State
 
-- **Current Branch:** `ui/catalogue_product` (ahead of `origin/ui/catalogue_product` by 1 commit)
-- **HEAD Commit:** `e6619846e403cf6df7378728d6c24a6d52e4e5f9` — *"added future improvement doc"*
-- **Uncommitted Changes (Modified):**
-  - `backend/src/controllers/productController.js` (+UUID validation on `getProductById`)
-  - `backend/src/controllers/reviewController.js` (major overhaul: pagination, sorting, rating summary/distribution, verified purchase check, edit/delete, atomic product rating recalculation)
-  - `backend/src/middlewares/rateLimiter.js` (`globalLimiter` dev limit raised to `5000`)
-  - `backend/src/models/Product.js` (rating/review count columns + `toJSON` normalization)
-  - `backend/src/models/Review.js` (`title`, `isVerifiedPurchase`, `unique_product_user_review`, `toJSON`)
-  - `backend/src/models/index.js` (`CASCADE` + `hooks: true` on `Review` associations)
-  - `backend/src/routes/productRoutes.js` (nested `/:id/reviews` routes gated by `requireProductReviewsEnabled`)
-  - `backend/src/routes/reviewRoutes.js` (updated route mappings gated by `requireProductReviewsEnabled`)
-  - `frontend/.env.example` (+`VITE_PRODUCT_REVIEWS_ENABLED=false`)
-  - `frontend/src/App.jsx` (`ScrollToTop`, updated imports/routes)
-  - `frontend/src/components/Footer.jsx` (restored 3-region grid layout with reserved center logo track, `#5C5140` earthy brown surface, masked dot-grid backdrop, explicit Inter/Instrument typography, and bottom-aligned social/contact rows)
-  - `frontend/src/pages/ProductDetail.jsx` (integrated `ProductReviews`, `StarRating`, `SizeSelector`, variant selection; review/rating UI gated by `isProductReviewsEnabled()`)
-- **Untracked Files:**
-  - `backend/src/config/featureFlags.js` (`parseBooleanFlag`, `isProductReviewsEnabled`)
-  - `backend/src/middlewares/featureFlagMiddleware.js` (`requireProductReviewsEnabled`)
-  - `frontend/src/config/featureFlags.js` (`parseBooleanFlag`, `isProductReviewsEnabled`)
-  - `frontend/src/components/ProductReviews.jsx` (new, gated by `isProductReviewsEnabled()`)
-  - `frontend/src/components/StarRating.jsx` (new)
-  - `src/components/ProductReviews.jsx`, `src/components/StarRating.jsx` (plus existing `src/components/CategoryPills.jsx`, `SizeSelector.jsx`, `common/ProductCard.jsx` — stale root `src/` copy)
+- **Active Branch:** `ui/catalogue_product` (started clean at baseline `e5c2ecd606b1ba9880041e404056a55bf491b123` — *"feat: created initial storefront and deferred preorders and ratings"*).
+- **Local Working-Tree Scope:** Uncommitted Phase 1 implementation covering backend variant schema & versioned migrations (`ProductVariant`, `Product.inventoryMode`, `User.isApprovedSeller`, `migrations/`), internal-only seller authorization & CLI/admin provisioning, transactional product/variant CRUD APIs & validators, compatibility guards in cart/checkout/inventory, minimal frontend onboarding & `SellerDashboard.jsx` protections, 7 automated backend test suites, and updated documentation. (No automatic commits or pushes have been run.)
+- **Pre-Existing Stale Directory:** `/src/components/` at the repository root contains 3 Git-tracked files (`CategoryPills.jsx`, `SizeSelector.jsx`, `common/ProductCard.jsx`) plus 2 untracked files (`ProductReviews.jsx`, `StarRating.jsx`) duplicating `frontend/src/components/`; untouched and excluded from Vite builds.
 
 ---
 
-## 2. Feature Status Matrix (Verified)
+## 2. Phase 1 Status Breakdown (Verified)
 
-| Domain | Status | Notes |
-| :--- | :--- | :--- |
-| **Local Auth & Email Verification** | Implemented | Register, login, email verify, resend, forgot/reset password. |
-| **Google OAuth2** | Implemented | Code exchange, user provisioning/linking, frontend token redirect. |
-| **Product Catalog & Search** | Implemented | `ACTIVE` filter, category filter, `iLike` search (`name`/`desc`/`sku`), in-stock-first sort. |
-| **Product Reviews & Ratings** | **Implemented — Temporarily Disabled for Initial Launch** | Complete system (paginated reviews, sort, distribution bars, verified purchase badge, owner edit/delete, DB models/columns) is preserved intact, but disabled by default via `VITE_PRODUCT_REVIEWS_ENABLED=false` and `PRODUCT_REVIEWS_ENABLED=false` (see [DECISIONS.md ADR-010](./DECISIONS.md#adr-010-defer-public-product-reviews-and-ratings-for-initial-launch)). Frontend hides review/rating UI and makes zero review requests; backend `/reviews/*` and `/products/:id/reviews*` return `404 Not Found`. |
-| **Guest & User Cart** | Implemented | Persistent DB carts, 7-day guest expiry, login cart merge, optimistic UI. |
-| **Checkout & Razorpay** | Implemented | Razorpay order + HMAC-SHA256 verify + atomic `LOCK.UPDATE` stock deduction + Nominatim autocomplete. |
-| **Order History & Fulfillment** | Implemented | Customer history; seller/admin FSM status updates + carrier/tracking ID. |
-| **Seller Dashboard** | Implemented | Inventory CRUD + order fulfillment tabs. |
-| **Admin Dashboard** | Implemented (Legacy UI) | Stats, user list, suspension toggle, admin elevation. Audit logs route commented out. |
-| **Coupons / Tax / Shipping Math** | Incomplete | `Order` model has `subtotal`, `taxAmount`, `discountAmount`, `couponCode`, but `paymentController.js` does not compute or populate them. |
-| **Automated Refunds** | Not Implemented | Failed stock deduction after payment logs error and sets order to `CANCELLED` without calling Razorpay refund API. |
+### Implemented and Verified
+- **Variant Model & PostgreSQL Constraints:** `product_variants` table (`Product 1:N ProductVariant`) with DB-enforced PK, `ON DELETE RESTRICT` FK, `UNIQUE (sku)`, `UNIQUE ("productId", "combinationKey")`, `CHECK (price > 0)`, `CHECK (stock >= 0)`, and `CHECK (jsonb_typeof(attributes) = 'object')`.
+- **Non-Destructive Versioned Migrations:** `SequelizeMeta`-tracked migrations (`001` baseline, `002` Phase 1 schema & `RESTRICT` FKs) replacing `sequelize.sync({ alter: true })` in `backend/server.js`, with PostgreSQL advisory locking and production startup pending-migration enforcement. Verified against fresh and pre-Phase-1 legacy isolated test databases.
+- **Internal-Only Seller Authorization & Provisioning:** `POST /auth/register` and `PUT /auth/update-role` block privilege escalation (`403`); `oauthService` provisions `CUSTOMER` only (`isApprovedSeller: false`); `requireInternalSeller` guards seller product & order endpoints; admin `/admin/sellers/:userId/approve` & `/revoke` endpoints and `backend/scripts/manage-seller.js` CLI verified.
+- **Product & Variant Management APIs:** `POST /products` (simple default variant + configurable variants), `GET /products/seller`, `GET /products/seller/:id`, `PUT /products/:id` (atomic parent/variant updates, variant addition, disablement, explicit removal, `LOCK.UPDATE` + optional `expectedUpdatedAt`), `DELETE /products/:id` (draft-only, dependency-checked, `RESTRICT`-protected), centralized validation, and collision-resistant SKU generation.
+- **Compatibility Safeguards & Legacy Regression Preservation:** `VARIANT` products restricted to `DRAFT` and blocked from public `/products`, `/products/:id`, `/cart`, `/payments/checkout`, `/orders/checkout`, and `deductStockAtomically`. Existing `LEGACY` storefront browsing, cart, guest cart merge, Razorpay verification flow (with mocked SDK), legacy stock deduction, order fulfillment FSM, and feature-flag-disabled reviews (`ADR-010`) verified intact.
+- **Automated Backend Tests:** **40/40** tests across 8 suites (`node --test --test-concurrency=1`) passing against isolated PostgreSQL test databases (`colored_corners_test`, `colored_corners_mig_fresh_test`, `colored_corners_mig_legacy_test`), including SMTP failure, timeout, concurrent registration, and verification recovery checks.
+- **Registration & Verification Flow (`SignUp.jsx`, `PendingVerification.jsx`, `authController.js`, `sendEmail.js`):**
+  - `SignUp.jsx` provides immediate loading feedback (`"Creating your account..."` + spinner), disables the button and form controls during submission, and guards against rapid double-clicks/Enter-key re-submissions via `useRef`.
+  - `authController.register` persists `UNVERIFIED` `CUSTOMER` accounts atomically (catching concurrent `SequelizeUniqueConstraintError` → `409`), bounds SMTP wait via `sendEmailWithTimeout` (`8000ms` default + `sendEmail.js` transport timeouts), and returns `verificationEmailSent: true | false` without leaking SMTP credentials or errors.
+  - `PendingVerification.jsx` shows accurate email-delivery-failure guidance (`"Your account has been created successfully, but we couldn't send your verification email..."`), fixes the invisible resend button text (caused by Tailwind v4 `text-[var(--text-button-nav-*)]` compiling to `color: 16px` overriding `text-[#FFF9EE]`), provides `sessionStorage` + inline email input recovery on refresh/duplicate-signup links, and prevents double-resends.
+  - Verified end-to-end in browser against isolated test backend (`:8081` + `:5174`, simulated 1.5s `EAUTH` delay) on desktop (`1440×900`) and mobile (`390×844`) with 0 console errors.
 
----
+### Implemented — Partially Verified
+- **Frontend Onboarding & Legacy Seller UI Guards (`SignUp.jsx`, `OAuthSuccess.jsx`, `ChooseRole.jsx`, `SellerDashboard.jsx`):**
+  - `cd frontend && npm run build` passes (`478ms`).
+  - `cd frontend && npm run lint` reports **20 pre-existing problems (18 errors, 2 warnings)** with **0** new issues introduced.
+  - Headless browser verification passed on `/`, `/dashboard`, `/choose-role`, `/signup` (`1440×900`), and `/pending-verification` (`1440×900` & `390×844`).
+  - *Partial-Verification Limitations:* Mobile `390×844` check on `/signup` observed a pre-existing horizontal overflow in the `First Name` / `Last Name` flex row (and minor mobile header `Log out` overflow when authenticated); authenticated `/seller-dashboard` UI tabs/modal states could not be exercised in the browser sandbox (`localStorage` injection disallowed).
 
-## 3. Build, Lint & Test Status
-
-- **Frontend Production Build (`cd frontend && npm run build`):** **Passes** (`vite build` succeeds in `506ms` after the `Footer.jsx` update; produces `1,217.77 kB` JS bundle warning > 500 kB).
-- **Frontend Linter (`cd frontend && npm run lint`):** **Fails** with **27 pre-existing problems (25 errors, 2 warnings)** — unchanged from baseline, with **0 lint issues** in `Footer.jsx`, `ProductDetail.jsx`, `ProductReviews.jsx`, `StarRating.jsx`, or `featureFlags.js`.
-- **Footer Layout Restoration & Browser Verification (`2026-12-03`):**
-  - *Investigation & Root Cause:* Git history showed `Footer.jsx` was introduced in commit `6f3e27e` with latent defects: (1) an `absolute`-positioned center `Logo.svg` without reserved horizontal space overlapped `About` / `Our Story` at `<= 1280px` and both columns at `<= 1060px`; (2) `md:max-w-[420px]` conflicted with `100px`/`120px`/`90px` min-widths + `64px` gaps (`438px > 420px`); (3) global `@layer base` `h4` (`Instrument Serif`) and `a` (`16px`) rules in `index.css` overrode footer headings and nav link sizing, causing multi-line nav wrapping; (4) fixed vertical gaps misaligned bottom social/contact rows; (5) `#3A332B` differed from `#5C5140` (`--Primary---Brown`).
-  - *Verification:* Live browser bounding-box and visual checks on `/` (`1440×900`, `1280×900`, `1060×900`, `1024×900`, `768×900`, `390×844`, `320×844`) plus `/dashboard` and `/product/...` confirmed `0` logo/nav overlaps, `0` nav link line-wraps (`21px` single-line height), `0px` bottom logo alignment diff with top vine/flower protrusion (`59.18px` at `1280–1440px`, `17.11px` at `1024–1060px`), `0px` bottom alignment diff between social icons and `Say hi` block at `768–1440px`, and `0` footer horizontal child overflows. *Limitation:* The reference screenshots mentioned in the request were not attached to the message payload, so Figma color/grid choices (`#5C5140`, dot-grid) were grounded in `DESIGN_GUIDELINES.md`, `CategoryPills.jsx`, and `index.css`; pre-existing page-level horizontal overflow above the footer on `/` at `<= 1060px` remains outside `Footer.jsx`.
-- **Feature Flag & Route Gating Verification (`2026-12-03`):**
-  - Backend Express router dispatch checks passed for disabled (`false`, missing, invalid -> `404`) and enabled (`true` -> reaches `protect`/`reviewController`) states, plus `GET /products/not-a-uuid` regression check.
-  - Frontend `parseBooleanFlag` and Vite SSR render checks passed for `false`, `invalid`, missing, and `true` states.
-  - Live PostgreSQL server was not running locally (`pg_isready` reported no response), so full DB-backed end-to-end HTTP requests against PostgreSQL could not be executed.
-- **Backend Tests / Scripts:** **None.** `backend/package.json` has no `scripts` block; there are no unit, integration, or E2E test suites in the repository.
+### Intentionally Disabled / Deferred
+- **Variant-Managed Activation & Customer Variant Commerce:** Intentionally blocked in Phase 1 until Phase 4 connects cart, checkout, order line items, and storefront selectors to `ProductVariant`.
+- **Legacy Seller Modal Creation (`SellerDashboard.jsx`):** `+ Add Product` creation and editing of `VARIANT` products via the legacy modal are disabled with explanatory seller notices until Phase 2–3.
+- **Pre-Orders on New Products:** Rejected (`400`) for newly managed products; legacy `isPre` database column and historical behavior preserved.
+- **Public Product Reviews & Ratings (`ADR-010`):** Preserved intact and disabled by default (`PRODUCT_REVIEWS_ENABLED=false`, `VITE_PRODUCT_REVIEWS_ENABLED=false`).
+- **Local Primary Dev Database (`colored_corners`):** Intentionally left unmigrated during isolated test runs; developers must run `cd backend && npm run migrate` and approve internal seller accounts via `npm run seller:manage` before running against `colored_corners`.
 
 ---
 
-## 4. Known Bugs, Technical Debt & Inconsistencies
+## 3. Known Bugs, Technical Debt & Remaining Limitations
 
-1. **Broken `Profile.jsx` Display:** `Profile.jsx` reads `user.email` from the decoded JWT payload, but `backend/src/utils/jwt.js` only signs `{ id, role, emailStatus }`. As a result, `Profile.jsx` displays `'U'` and `'User'` instead of the user's email.
-2. **Stale Root `src/` Directory:** `/src/components/` duplicates and diverges from `/frontend/src/components/` (`diff -rq` confirms differences). Vite builds from `frontend/src/`, so root `/src/` is dead code.
-3. **Inconsistent `VITE_BACKEND_URL` Fallback:** Auth/Admin pages (`SignIn.jsx`, `SignUp.jsx`, `AdminDashboard.jsx`, etc.) use `import.meta.env.VITE_BACKEND_URL` without `|| 'http://localhost:8080'`, whereas storefront/cart pages include the fallback. Missing `.env` breaks auth pages.
-4. **Inconsistent Visual Themes:** Storefront/Auth/Checkout pages use the Warm Boutique Cream theme (`#FFF9EE`), while `Profile.jsx` and `AdminDashboard.jsx` retain the legacy dark theme (`#0A0A0A`). `frontend/src/sharedStyles.js` is unused.
-5. **Dual-Casing Technical Debt:** `Product.js` and `Review.js` maintain both camelCase and snake_case columns (`averageRating`/`average_rating`, `totalReviews`/`review_count`, `isVerifiedPurchase`/`is_verified_purchase`) synced via `toJSON()` and controller updates.
-6. **Unused/Misplaced Dependencies & Middleware:**
-   - `frontend/package.json` includes `express-mongo-sanitize` (a backend MongoDB package).
-   - `backend/package.json` includes both `bcrypt` and `bcryptjs`, plus `xss-clean`.
-   - `backend/src/middlewares/xssSanitizer.js` exists (and root `package.json` installs `xss`), but `backend/server.js` never mounts `xssSanitizer`.
-7. **Hardcoded Values:** `backend/server.js` hardcodes `PORT = 8080` instead of reading `process.env.PORT`; `backend/seed.js` hardcodes a specific seller email (`23bcs011@iiitdmj.ac.in`).
-8. **Category Mismatch:** `Dashboard.jsx` and `Navbar.jsx` filter on `Tableware`, `Bags & Pouches`, `Beddings`, while `SellerDashboard.jsx` defaults to `Apparel` and `seed.js` seeds `Electronics`, `Apparel`, `Home & Kitchen`, `Gaming`, `Accessories`.
+1. **Broken `Profile.jsx` Display (`CC-020`):** `Profile.jsx` reads `user.email` from the decoded JWT payload, which only contains `{ id, role, emailStatus, isApprovedSeller }`.
+2. **Inconsistent `VITE_BACKEND_URL` Fallback (`CC-026`):** Auth/Admin pages omit `|| 'http://localhost:8080'`.
+3. **Inconsistent Visual Themes (`CC-025`):** `Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, and `SellerDashboard.jsx` retain `#0A0A0A` dark styling (`Phase 6` scope).
+4. **Mobile Overflow on `SignUp.jsx` Name Row:** Pre-existing `flex gap-4` without `min-w-0` causes `First Name` / `Last Name` overflow at `390px` width.
+5. **Payment Release Blockers (`CC-001`–`CC-005`):** Unrelated P0 payment/fulfillment items (`updateStatus` seller-order ownership check, `PENDING -> PAID` status transition, payment/stock atomicity window, automated Razorpay refund on stock-out) remain open release gates outside Phase 1 scope.
+6. **Unused/Misplaced Dependencies & Legacy Dual-Casing (`CC-031`, `CC-038`):** Preserved untouched out of Phase 1 scope.
+7. **Primary Database `products_sku_key1..64` Historical Index Bloat:** Accumulated from prior `sequelize.sync({ alter: true })` runs in `colored_corners`; prevented from growing further by removing `sync({ alter: true })`, with cleanup optional during future DB maintenance.
+8. **Outstanding SMTP Credential Configuration:** Local SMTP delivery currently fails with `EAUTH 535-5.7.8` (invalid credentials/app password in local env). Registration and resend flows now handle SMTP failures gracefully with bounded timeouts without breaking account persistence, while SMTP provider/credential configuration remains deferred (`CC-019`).
+9. **Pre-Existing `text-[var(--text-button-nav-*)]` Button Color Override on Unmodified Auth Pages:** `SignIn.jsx`, `ForgotPassword.jsx`, and `ResetPassword.jsx` share the Tailwind v4 arbitrary-variable `text-[var(--text-...)]` pattern fixed locally on `PendingVerification.jsx`; left untouched outside this targeted fix scope.

@@ -70,6 +70,19 @@ const User = sequelize.define('User', {
     type: DataTypes.BOOLEAN,
     defaultValue: false
   },
+  isApprovedSeller: {
+    type: DataTypes.BOOLEAN,
+    allowNull: false,
+    defaultValue: false,
+  },
+  sellerApprovedAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+  },
+  sellerApprovedBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+  },
 }, {
   // --- OPTIONS OBJECT (3rd argument) ---
   tableName: 'users',

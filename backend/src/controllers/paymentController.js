@@ -2,6 +2,8 @@ const crypto = require('crypto');
 const { Order, Product, OrderItem, User } = require('../models');
 const { createRzpOrder } = require('../services/paymentService');
 const { deductStockAtomically } = require('../services/inventoryService');
+const { INVENTORY_MODES } = require('../constants/productConstants');
+const { isValidUuid, priceStringToPaise } = require('../validators/productValidator');
 const sendEmail = require('../utils/sendEmail');
 
 exports.initiateCheckout = async (req, res) => {
@@ -9,31 +11,72 @@ exports.initiateCheckout = async (req, res) => {
     const { cartItems, shippingAddress } = req.body;
     const currentUserId = req.user.id;
 
-    let calculatedTotal = 0;
-    const validatedItems = []; // Array to hold data for the order_items table
+    if (!Array.isArray(cartItems) || cartItems.length === 0) {
+      return res.status(400).json({ message: 'Cart must be a non-empty array.' });
+    }
 
-    // 1. Calculate totals and prepare the items
+    let calculatedPaise = 0;
+    const validatedItems = [];
+    const requestedQtyByProductId = new Map();
+
+    for (const item of cartItems) {
+      const productId = item?.product?.id;
+      const qty = item?.qty;
+
+      if (!isValidUuid(productId)) {
+        return res.status(400).json({ message: 'Each checkout item must include a valid product ID.' });
+      }
+      if (!Number.isInteger(qty) || qty <= 0) {
+        return res.status(400).json({ message: 'Each checkout item quantity must be a positive integer.' });
+      }
+
+      requestedQtyByProductId.set(
+        productId,
+        (requestedQtyByProductId.get(productId) || 0) + qty
+      );
+    }
+
+    // 1. Validate availability, compatibility boundary, stock, and totals from DB
     for (const item of cartItems) {
       const dbProduct = await Product.findByPk(item.product.id);
 
-      // THE FIX: Add (!dbProduct.isPre) so pre-orders bypass the stock block!
-      if (!dbProduct || (!dbProduct.isPre && dbProduct.pStock < item.qty)) {
-        return res.status(400).json({ message: `Item ${item.product.name} is invalid or out of stock.` });
+      if (!dbProduct) {
+        return res.status(400).json({ message: `Item ${item.product.name || item.product.id} is invalid or no longer available.` });
       }
 
-      calculatedTotal += Number(dbProduct.price) * item.qty;
+      if (dbProduct.inventoryMode !== INVENTORY_MODES.LEGACY) {
+        return res.status(409).json({
+          message: `Item "${dbProduct.name}" uses variant inventory and cannot be purchased through legacy checkout yet.`,
+        });
+      }
+
+      if (dbProduct.status !== 'ACTIVE') {
+        return res.status(409).json({
+          message: `Item "${dbProduct.name}" is currently unpublished or unavailable.`,
+        });
+      }
+
+      const totalQtyForProduct = requestedQtyByProductId.get(dbProduct.id);
+      if (!dbProduct.isPre && dbProduct.pStock < totalQtyForProduct) {
+        return res.status(400).json({ message: `Item ${dbProduct.name} is invalid or out of stock.` });
+      }
+
+      calculatedPaise += priceStringToPaise(dbProduct.price) * item.qty;
 
       validatedItems.push({
         productId: dbProduct.id,
         quantity: item.qty,
-        priceAtPurchase: dbProduct.price // Locking in the historical price
+        priceAtPurchase: dbProduct.price,
       });
     }
+
+    const calculatedTotalString = (calculatedPaise / 100).toFixed(2);
+    const calculatedTotal = calculatedPaise / 100;
 
     // 2. Create the parent Order
     const newOrder = await Order.create({
       userId: currentUserId,
-      amount: calculatedTotal,
+      amount: calculatedTotalString,
       shippingAddress,
       status: 'PENDING'
     });

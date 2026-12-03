@@ -12,10 +12,10 @@ This document preserves technical debt, architectural concerns, correctness issu
 ## Verification Baseline
 
 - **Verification Date:** `2026-12-03`
-- **Branch:** `ui/catalogue_product` (ahead of `origin/ui/catalogue_product` by 1 commit)
-- **HEAD Commit:** `e6619846e403cf6df7378728d6c24a6d52e4e5f9` (*"added future improvement doc"*)
-- **Local Working-Tree Scope:** Includes pre-existing uncommitted local changes (review system overhaul in `reviewController.js`, `Review.js`, `Product.js`, `models/index.js`, `productRoutes.js`, `reviewRoutes.js`, `ProductDetail.jsx`, `ProductReviews.jsx`, `StarRating.jsx`; UUID guard in `productController.js`; dev `globalLimiter` bump in `rateLimiter.js`; `ScrollToTop` in `App.jsx`; plus untracked `src/components/ProductReviews.jsx` and `StarRating.jsx`) and the initial-launch feature-flag gating for reviews (`frontend/src/config/featureFlags.js`, `backend/src/config/featureFlags.js`, `backend/src/middlewares/featureFlagMiddleware.js`).
-- **Scope Note:** `CC-001`–`CC-040` reflect the repository baseline; `CC-041` captures the deferred post-launch reactivation of product reviews.
+- **Branch:** `ui/catalogue_product`
+- **Baseline Commit:** `e5c2ecd606b1ba9880041e404056a55bf491b123` (*"feat: created initial storefront and deferred preorders and ratings"*)
+- **Local Working-Tree Scope:** Phase 1 Product Architecture and Secure Seller Backend Foundation (variant schema & constraints, versioned migrations, internal seller authorization & provisioning, transactional product/variant APIs, legacy compatibility safeguards, minimal frontend onboarding & `SellerDashboard.jsx` guards, 35 automated backend tests, and doc updates).
+- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041` captures deferred post-launch reactivation of product reviews. Phase 1 strictly excludes unrelated deferred fixes outside Phase 1 scope.
 
 ---
 
@@ -102,32 +102,29 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/paymentController.js`, `paymentService.js`, `paymentRoutes.js`, `Order.js`, `frontend/src/pages/Checkout.jsx`.
 
 #### CC-007 — End-to-end product variant persistence
-- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Release Gate:** Before selling products whose selected color or size affects fulfillment.
-- **Issue:** `ProductDetail.jsx` and `SizeSelector.jsx` allow selecting color/size, but `CartContext`, `CartItem`, `OrderItem`, and `cartController` only persist `productId` and `quantity`.
-- **Dependencies:** Requires owner decision on whether variants have independent SKUs/stock/prices/images or are preference metadata.
-- **Files:** `frontend/src/pages/ProductDetail.jsx`, `SizeSelector.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`, `backend/src/models/Product.js`, `CartItem.js`, `OrderItem.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`.
+- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Verified Open (Phase 1 Backend Completed; Phase 4 Integration Remaining) | **Scheduling:** Active (Multi-Phase)
+- **Release Gate:** Before publishing variant-managed products or selling items with selectable variants.
+- **Issue:** Phase 1 establishes `ProductVariant` (`product_variants`), canonicalized JSONB attributes (`color`, `size`), `combinationKey` uniqueness, `inventoryMode` (`LEGACY` | `VARIANT`), and transactional seller CRUD APIs, while intentionally blocking `VARIANT` products from publishing and purchasing. `CartItem`, `OrderItem`, `cartController`, `paymentController`, `inventoryService`, `ProductDetail.jsx`, `CartSidebar.jsx`, and `Checkout.jsx` remain `productId`-only until Phase 4.
+- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `productService.js`, `CartItem.js`, `OrderItem.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`, `frontend/src/pages/ProductDetail.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
 
 #### CC-008 — Pre-order inventory semantics
 - **Severity:** P1 | **Benefit:** High (correct handling of future-stock/made-to-order items) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `cartController.js` and `paymentController.js` bypass `pStock` checks when `isPre` is true, but `inventoryService.js` (`deductStockAtomically`) still executes `product.pStock -= item.quantity`, which violates `Product.pStock` `min: 0` validation when `pStock` is `0` (e.g., seeded pre-order item in `backend/seed.js`).
-- **Dependencies:** Requires owner definition of pre-order stock semantics.
-- **Files:** `backend/src/models/Product.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`.
+- **Issue:** Initial launch decision disables pre-orders (`isPre: true` rejected on all new `VARIANT` products and new toggles on legacy products). Historical `isPre` column and legacy `cartController`/`paymentController` bypasses remain preserved for legacy items; `deductStockAtomically` still decrements `pStock` when `isPre` is true (`min: 0` risk on `pStock: 0` legacy pre-order items remains deferred).
+- **Files:** `backend/src/models/Product.js`, `productValidator.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`.
 
 #### CC-009 — Public product visibility
-- **Severity:** P1 | **Benefit:** High (prevents unintended exposure of unpublished `DRAFT` items) | **Effort:** S | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `getAllProducts` filters `status: 'ACTIVE'`, whereas `getProductById` fetches by primary key without checking `status`. Distinct from `CC-022` (sold-out display policy).
-- **Files:** `backend/src/controllers/productController.js`, `productRoutes.js`, `Product.js`.
+- **Severity:** P1 | **Benefit:** High (prevents unintended exposure of unpublished `DRAFT` items) | **Effort:** S | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 1)
+- **Resolution:** `getAllProducts` (`ACTIVE` + `LEGACY`), `getProductById` (`LEGACY` + `status !== 'DRAFT'`), `cartController`, `paymentController`, and `inventoryService` now exclude `DRAFT` and `VARIANT` products from public visibility and legacy purchasing while keeping `OUT_OF_STOCK` legacy detail views accessible.
+- **Files:** `backend/src/controllers/productController.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`, `productRoutes.js`, `Product.js`.
 
 #### CC-010 — Product mutation field allowlisting
-- **Severity:** P1 | **Benefit:** High (prevents unauthorized overwrites of protected fields) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `createProduct` (`{ ...req.body, sellerId: req.user.id }`) and `updateProduct` (`product.update(req.body)`) pass `req.body` directly to Sequelize, allowing callers to supply `averageRating`, `totalReviews`, or `sellerId` (on update).
-- **Files:** `backend/src/controllers/productController.js`, `productRoutes.js`, `Product.js`.
+- **Severity:** P1 | **Benefit:** High (prevents unauthorized overwrites of protected fields) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 1)
+- **Resolution:** `productValidator.js` and `productService.js` enforce explicit editable-field allowlists and reject protected/unknown/prototype fields (`sellerId`, `inventoryMode`, rating aggregates, timestamps, parent `price`/`pStock`/`sku` on `VARIANT` products) with `400 Bad Request` across `POST /products` and `PUT /products/:id`.
+- **Files:** `backend/src/validators/productValidator.js`, `backend/src/services/productService.js`, `backend/src/controllers/productController.js`.
 
 #### CC-011 — Multi-seller fulfillment architecture
 - **Severity:** P1 | **Benefit:** Very High (independent per-seller shipment tracking if multi-seller) | **Effort:** XL | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `Order` stores a single `status`, `carrier`, and `trackingId` even though an order can include items from multiple sellers.
-- **Dependencies:** Requires owner confirmation on single-brand vs central fulfillment vs independent multi-seller fulfillment.
+- **Issue:** Launch operates under an internal single-team seller model rather than an open multi-vendor marketplace, reducing immediate multi-vendor split risk; `Order` still holds a single `status`, `carrier`, and `trackingId`. Revisit if multi-seller split shipments are introduced later.
 - **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `frontend/src/pages/SellerDashboard.jsx`, `OrderHistory.jsx`.
 
 #### CC-012 — Cart quantity validation and concurrency consistency
@@ -141,15 +138,17 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/cartController.js`, `Cart.js`, `authMiddleware.js`, `frontend/src/context/CartContext.jsx`.
 
 #### CC-015 — Controlled database migrations
-- **Severity:** P1 | **Benefit:** Very High (predictable, reviewable schema evolution) | **Effort:** L | **Verification:** Verified Open | **Scheduling:** Deferred
+- **Severity:** P1 | **Benefit:** Very High (predictable, reviewable schema evolution) | **Effort:** L | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
 - **Release Gate:** Before managing valuable production database contents.
-- **Issue:** `backend/server.js` runs `sequelize.sync({ alter: true })` on startup instead of versioned migrations. See [ROADMAP.md](./ROADMAP.md#3-proposed-technical-debt--tooling-improvements) and [DECISIONS.md ADR-001](./DECISIONS.md#adr-001-postgresql--sequelize-with-sync-alter-true-).
-- **Files:** `backend/server.js`, `database.js`, `backend/src/models/`, `backend/package.json`.
+- **Completed in Phase 1:** Removed `sequelize.sync({ alter: true })` from `backend/server.js`, introduced `SequelizeMeta`-tracked advisory-locked migrations (`backend/src/migrations/migrator.js`, `001` baseline, `002` Phase 1 variants/approvals/FK protections), added `npm run migrate` / `migrate:status` scripts, and enforced `assertNoPendingMigrations` on production startup.
+- **Remaining Scope:** Full production backup/rollback automation, CI migration dry-run checks, and applying Phase 1 migrations to developer/staging/production databases.
+- **Files:** `backend/server.js`, `backend/src/migrations/`, `backend/scripts/migrate.js`, `backend/package.json`.
 
 #### CC-016 — Automated tests for critical application flows
-- **Severity:** P1 | **Benefit:** Very High (regression prevention across auth, cart, checkout, and fulfillment) | **Effort:** L–XL | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** No unit, integration, or E2E test suites exist in `backend/` or `frontend/`. See [CURRENT_STATE.md](./CURRENT_STATE.md#3-build-lint--test-status).
-- **Files:** `backend/package.json`, `frontend/package.json`.
+- **Severity:** P1 | **Benefit:** Very High (regression prevention across auth, cart, checkout, and fulfillment) | **Effort:** L–XL | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
+- **Completed in Phase 1:** Established Node built-in test runner (`backend/package.json` `npm test`, 40 tests across 8 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy migration runs, registration/SMTP-failure/verification-recovery flows, and backend auth/catalog/cart/checkout/review regressions (mocked Razorpay & SMTP).
+- **Remaining Scope:** Frontend unit/component/E2E test automation, CI workflow execution, and future Phase 2–4 end-to-end test suites.
+- **Files:** `backend/package.json`, `backend/tests/`, `frontend/package.json`.
 
 #### CC-017 — Production authentication and OAuth security review
 - **Severity:** P1 | **Benefit:** High (stronger production identity and session security) | **Effort:** L | **Verification:** Potential Risk — Investigation Required | **Scheduling:** Deferred
@@ -157,15 +156,15 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/authController.js`, `oauthService.js`, `authMiddleware.js`, `jwt.js`, `authRoutes.js`, `frontend/src/pages/OAuthSuccess.jsx`, `SignIn.jsx`, `SignUp.jsx`.
 
 #### CC-018 — Seller onboarding and role assignment policy
-- **Severity:** P1 | **Benefit:** High (aligns seller privileges with business onboarding rules) | **Effort:** M–L | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `register` and `updateRole` allow any user to self-assign the `SELLER` role without approval.
-- **Files:** `backend/src/controllers/authController.js`, `authRoutes.js`, `User.js`, `authMiddleware.js`, `frontend/src/pages/ChooseRole.jsx`, `SignUp.jsx`.
+- **Severity:** P1 | **Benefit:** High (aligns seller privileges with business onboarding rules) | **Effort:** M–L | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 1)
+- **Resolution:** Internal-only seller policy enforced. `POST /auth/register` and `PUT /auth/update-role` reject privileged role assignment (`403`); `oauthService` creates `CUSTOMER` accounts only; `User.isApprovedSeller` + `requireInternalSeller` lock out unapproved legacy `SELLER` accounts; admin endpoints (`/admin/sellers/:userId/approve|revoke`) and `backend/scripts/manage-seller.js` manage internal approvals; `SignUp.jsx`, `OAuthSuccess.jsx`, and `ChooseRole.jsx` remove self-service seller signup.
+- **Files:** `backend/src/controllers/authController.js`, `adminController.js`, `authMiddleware.js`, `User.js`, `backend/scripts/manage-seller.js`, `frontend/src/pages/ChooseRole.jsx`, `SignUp.jsx`, `OAuthSuccess.jsx`.
 
 #### CC-019 — Production security and deployment configuration
 - **Severity:** P1 | **Benefit:** High (predictable and appropriately secured production runtime) | **Effort:** M–L | **Verification:** Verified Open | **Scheduling:** Deferred
 - **Release Gate:** Before public production deployment.
-- **Issue:** `backend/server.js` uses open `cors()`, hardcodes `PORT = 8080`, lacks `trust proxy` configuration for `express-rate-limit` behind reverse proxies, and lacks startup environment variable validation.
-- **Files:** `backend/server.js`, `database.js`, `rateLimiter.js`, `backend/package.json`, `frontend/vite.config.js`.
+- **Issue:** `backend/server.js` uses open `cors()`, lacks `trust proxy` configuration for `express-rate-limit` behind reverse proxies, and lacks startup environment variable validation. Additionally, local SMTP credentials currently fail (`EAUTH 535`), and production email infrastructure/credentials + resilient transactional email delivery must be configured before launch (bounded SMTP timeouts and graceful `verificationEmailSent: false` fallback are now implemented in `sendEmail.js` and `authController.js`).
+- **Files:** `backend/server.js`, `database.js`, `rateLimiter.js`, `sendEmail.js`, `authController.js`, `backend/package.json`, `frontend/vite.config.js`.
 
 ---
 
@@ -183,18 +182,18 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 #### CC-022 — Sold-out catalogue visibility
 - **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `getAllProducts` filters `status: 'ACTIVE'` while `deductStockAtomically` transitions exhausted non-pre-order items to `OUT_OF_STOCK`, making the `"pStock" > 0` sort order ineffective for those items.
+- **Issue:** `getAllProducts` filters `status: 'ACTIVE'` & `inventoryMode: 'LEGACY'` while `deductStockAtomically` transitions exhausted non-pre-order legacy items to `OUT_OF_STOCK`, making `"pStock" > 0` sorting apply mainly to pre-order items. Variant-level out-of-stock presentation will be addressed in Phase 4.
 - **Files:** `backend/src/controllers/productController.js`, `inventoryService.js`, `Product.js`, `frontend/src/pages/Dashboard.jsx`, `ProductCard.jsx`.
 
 #### CC-023 — Product category standardization
-- **Severity:** P2 | **Benefit:** High (consistent categorization across storefront and seller flows) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** Storefront (`Tableware`, `Bags & Pouches`, `Beddings`) differs from `SellerDashboard.jsx` (`Apparel` default) and `backend/seed.js`. See [CURRENT_STATE.md](./CURRENT_STATE.md#4-known-bugs-technical-debt--inconsistencies).
-- **Files:** `frontend/src/pages/Dashboard.jsx`, `Navbar.jsx`, `SellerDashboard.jsx`, `backend/src/controllers/productController.js`, `Product.js`, `backend/seed.js`.
+- **Severity:** P2 | **Benefit:** High (consistent categorization across storefront and seller flows) | **Effort:** M | **Verification:** Partially Resolved Locally (New Products Standardized; Legacy Mock Data Preserved) | **Scheduling:** Planned (Pre-Launch Mock Cleanup)
+- **Resolution & Remaining Scope:** Phase 1 centralizes and enforces the three approved launch categories (`Tableware`, `Bags & Pouches`, `Beddings`) on all newly created products, category changes, and `SellerDashboard.jsx` defaults, while intentionally preserving existing legacy products and `backend/seed.js` mock records for storefront regression testing until pre-deployment cleanup.
+- **Files:** `backend/src/constants/productConstants.js`, `productValidator.js`, `frontend/src/pages/Dashboard.jsx`, `Navbar.jsx`, `SellerDashboard.jsx`, `backend/seed.js`.
 
 #### CC-024 — Administrative product permissions
 - **Severity:** P2 | **Benefit:** High (aligns admin product access with intended RBAC policy) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `productRoutes.js` permits `ADMIN` on `/products/seller` and `PUT /products/:id`, but `productController.js` scopes both queries strictly to `sellerId: req.user.id`.
-- **Files:** `backend/src/controllers/productController.js`, `productRoutes.js`, `authMiddleware.js`, `frontend/src/pages/AdminDashboard.jsx`, `SellerDashboard.jsx`.
+- **Issue:** Phase 1 preserves strict ownership scoping (`sellerId: req.user.id`) for `ADMIN` users on `/products/seller`, `GET /products/seller/:id`, `PUT /products/:id`, and `DELETE /products/:id` without broadening cross-seller override authority, while adding explicit admin seller-approval routes (`/admin/sellers/:userId/approve|revoke`). Cross-seller admin product moderation remains deferred pending owner policy.
+- **Files:** `backend/src/controllers/productController.js`, `productService.js`, `productRoutes.js`, `adminRoutes.js`, `authMiddleware.js`.
 
 #### CC-025 — Legacy account and dashboard design consistency
 - **Severity:** P2 | **Benefit:** High (unified Warm Boutique Cream visual identity) | **Effort:** L | **Verification:** Verified Open | **Scheduling:** Deferred

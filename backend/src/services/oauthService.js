@@ -50,8 +50,9 @@ class OAuthService {
           lastName: family_name,
           authProvider: 'google',
           oauthId: oauthId,
-          emailStatus: 'VERIFIED', 
-          role: 'CUSTOMER'
+          emailStatus: 'VERIFIED',
+          role: 'CUSTOMER',
+          isApprovedSeller: false,
         });
       }
 

@@ -51,6 +51,14 @@ const Product = seq.define('Product', {
         type: DataTypes.BOOLEAN,
         defaultValue: false,
     },
+    inventoryMode: {
+        type: DataTypes.STRING(16),
+        allowNull: false,
+        defaultValue: 'LEGACY',
+        validate: {
+            isIn: [['LEGACY', 'VARIANT']],
+        },
+    },
     imgs: {
         type: DataTypes.ARRAY(DataTypes.STRING),
         defaultValue: [],

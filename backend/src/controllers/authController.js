@@ -4,6 +4,35 @@ const { User, Cart, CartItem } = require('../models');
 const crypto = require('crypto');
 const sendEmail = require('../utils/sendEmail');
 
+const DEFAULT_EMAIL_TIMEOUT_MS = 8000;
+
+function getEmailSendTimeoutMs() {
+  const parsed = Number(process.env.EMAIL_SEND_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_EMAIL_TIMEOUT_MS;
+}
+
+async function sendEmailWithTimeout(options) {
+  const timeoutMs = getEmailSendTimeoutMs();
+  let timeoutId;
+  try {
+    await Promise.race([
+      sendEmail(options),
+      new Promise((_, reject) => {
+        timeoutId = setTimeout(() => {
+          const timeoutError = new Error('Email delivery timed out.');
+          timeoutError.code = 'ETIMEDOUT';
+          reject(timeoutError);
+        }, timeoutMs);
+        if (typeof timeoutId.unref === 'function') {
+          timeoutId.unref();
+        }
+      }),
+    ]);
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
+  }
+}
+
 exports.googleCallback = async (req, res) => {
   try {
     const { code } = req.query;
@@ -29,58 +58,79 @@ exports.googleCallback = async (req, res) => {
 
 exports.register = async (req, res) => {
   try {
-    // <-- NEW: Extract 'role' from req.body
     const { email, password, firstName, lastName, role } = req.body;
 
-    const existingUser = await User.findOne({ where: { email: email.toLowerCase().trim() } });
+    if (!email || typeof email !== 'string' || !email.trim()) {
+      return res.status(400).json({ message: 'A valid email address is required.' });
+    }
+    if (!password || typeof password !== 'string' || password.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters long.' });
+    }
+
+    // Internal-only seller policy: public registration only creates CUSTOMER accounts.
+    if (role !== undefined && role !== null && role !== 'CUSTOMER') {
+      return res.status(403).json({
+        message: 'Self-assignment of privileged roles is not permitted. Public registration only creates customer accounts.',
+      });
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+    const existingUser = await User.findOne({ where: { email: normalizedEmail } });
     if (existingUser) {
       return res.status(409).json({ message: 'Email is already registered.' });
     }
-
-    // <-- NEW: Validate the role so hackers can't inject garbage data like "SUPER_HACKER"
-    const validRoles = ['CUSTOMER', 'SELLER'];
-    const assignedRole = validRoles.includes(role) ? role : 'CUSTOMER';
 
     // 1. Generate a random verification token
     const rawToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = crypto.createHash('sha256').update(rawToken).digest('hex');
 
-    // 2. Create the user with their assigned role
+    // 2. Create the user strictly as CUSTOMER with isApprovedSeller: false
     const user = await User.create({
-      email,
-      passwordHash: password, 
-      firstName,
-      lastName,
-      role: assignedRole, // <-- NEW: Save it to the DB!
+      email: normalizedEmail,
+      passwordHash: password,
+      firstName: typeof firstName === 'string' ? firstName.trim() : null,
+      lastName: typeof lastName === 'string' ? lastName.trim() : null,
+      role: 'CUSTOMER',
+      isApprovedSeller: false,
       authProvider: 'local',
       emailStatus: 'UNVERIFIED',
       verificationToken: hashedToken,
-      verificationTokenExpires: Date.now() + 24 * 60 * 60 * 1000, 
+      verificationTokenExpires: Date.now() + 24 * 60 * 60 * 1000,
     });
 
-    // 3. Send the Verification Email
+    // 3. Attempt Verification Email Delivery (bounded timeout; never blocks account persistence)
     const verificationUrl = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/verify/${rawToken}`;
     const message = `Welcome to Coloured Corners! \n\nPlease verify your email by clicking this link: \n${verificationUrl}`;
 
+    let verificationEmailSent = false;
     try {
-      await sendEmail({
+      await sendEmailWithTimeout({
         email: user.email,
         subject: 'Verify your Coloured Corners Account',
         message: message,
       });
-      console.log(`\n📧 TEST MODE: Verification Link for ${user.email}:\n${verificationUrl}\n`);
+      verificationEmailSent = true;
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`\n📧 Verification Link prepared for ${user.email}\n`);
+      }
     } catch (err) {
-      console.error('Email failed to send:', err);
+      console.error('Verification email delivery failed:', err?.code || err?.message || 'Unknown error');
     }
 
-    res.status(201).json({
-      message: 'Registration successful! Please check your email to verify your account before logging in.',
+    return res.status(201).json({
+      message: verificationEmailSent
+        ? 'Registration successful! Please check your email to verify your account before logging in.'
+        : 'Account created successfully, but we could not send your verification email right now. Please try resending it.',
+      verificationEmailSent,
       token: generateToken(user),
     });
 
   } catch (error) {
+    if (error && error.name === 'SequelizeUniqueConstraintError') {
+      return res.status(409).json({ message: 'Email is already registered.' });
+    }
     console.error('Registration Error:', error);
-    res.status(500).json({ message: 'Internal server error.' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 };
 
@@ -149,7 +199,12 @@ exports.login = async (req, res) => {
     res.status(200).json({
       message: 'Login successful',
       token,
-      user: { id: user.id, firstName: user.firstName, role: user.role }
+      user: {
+        id: user.id,
+        firstName: user.firstName,
+        role: user.role,
+        isApprovedSeller: Boolean(user.isApprovedSeller),
+      },
     });
 
   } catch (error) {
@@ -185,9 +240,11 @@ exports.verifyEmail = async (req, res) => {
 
 exports.resendVerification = async (req, res) => {
   try {
-    const { email } = req.body;
+    const { email } = req.body || {};
 
-    if (!email) return res.status(400).json({ message: 'Email is required to resend verification.' });
+    if (!email || typeof email !== 'string' || !email.trim()) {
+      return res.status(400).json({ message: 'Email is required to resend verification.' });
+    }
 
     const user = await User.findOne({ where: { email: email.toLowerCase().trim() } });
 
@@ -205,18 +262,25 @@ exports.resendVerification = async (req, res) => {
     const message = `Welcome to Coloured Corners! \n\nPlease verify your email by clicking this link: \n${verificationUrl}`;
 
     try {
-      await sendEmail({
+      await sendEmailWithTimeout({
         email: user.email,
         subject: 'Verify your Coloured Corners Account (Resend)',
         message: message,
       });
     } catch (err) {
-      return res.status(500).json({ message: 'Failed to send the email. Please try again later.' });
+      console.error('Resend verification email failed:', err?.code || err?.message || 'Unknown error');
+      return res.status(500).json({
+        message: 'We could not send the verification email right now. Please try again later.',
+        verificationEmailSent: false,
+      });
     }
 
-    res.status(200).json({ message: 'Verification email resent successfully! Check your inbox.' });
+    return res.status(200).json({
+      message: 'Verification email resent successfully! Check your inbox.',
+      verificationEmailSent: true,
+    });
   } catch (error) {
-    res.status(500).json({ message: 'Internal server error.' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 };
 
@@ -285,25 +349,31 @@ exports.resetPassword = async (req, res) => {
   }
 };
 
-// --- ADD THIS TO THE BOTTOM OF authController.js ---
 exports.updateRole = async (req, res) => {
   try {
-    const { role } = req.body;
-    
-    // We get req.user.id because this route will be protected by your middleware!
+    const { role } = req.body || {};
+
     const user = await User.findByPk(req.user.id);
     if (!user) return res.status(404).json({ message: 'User not found.' });
 
-    // Security check
-    const validRoles = ['CUSTOMER', 'SELLER'];
-    if (validRoles.includes(role)) {
-      user.role = role;
+    // Never permit privilege escalation or admin role mutation through self-service endpoint
+    if (role !== 'CUSTOMER' || user.role === 'ADMIN') {
+      return res.status(403).json({
+        message: 'Self-service role elevation is disabled. Internal seller access must be provisioned by an administrator.',
+      });
+    }
+
+    if (user.role !== 'CUSTOMER' || user.isApprovedSeller) {
+      user.role = 'CUSTOMER';
+      user.isApprovedSeller = false;
+      user.sellerApprovedAt = null;
+      user.sellerApprovedBy = null;
       await user.save();
     }
 
-    res.status(200).json({ message: 'Role updated successfully', role: user.role });
+    return res.status(200).json({ message: 'Role confirmed as CUSTOMER.', role: user.role });
   } catch (error) {
     console.error('Update Role Error:', error);
-    res.status(500).json({ message: 'Internal server error.' });
+    return res.status(500).json({ message: 'Internal server error.' });
   }
 };

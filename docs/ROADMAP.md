@@ -1,13 +1,24 @@
 # Roadmap & Technical Debt — Coloured Corners
 
-> **Scope & Authority:** Items below are strictly derived from incomplete implementations, commented-out code, and technical debt verified in the repository. **No new product features have been invented.** Any prioritization or feature expansion requires project owner confirmation.
->
-> Prioritized technical improvement opportunities, release blockers, and verification statuses are tracked in [BACKLOG.md](./BACKLOG.md).
+> **Scope & Authority:** Milestone sequence reflects the finalized Seller Product Management & Storefront Rollout plan; technical debt items are verified in the codebase and tracked in [BACKLOG.md](./BACKLOG.md).
 
-## 1. Uncommitted Work to Finalize (Current Branch: `ui/catalogue_product`)
+## 1. Seller Product Management & Storefront Milestone Roadmap
 
-- **Review & Rating System (Temporarily Disabled for Launch):** Review and commit the modified backend review system (`Review.js`, `Product.js`, `reviewController.js`, `productRoutes.js`, `reviewRoutes.js`, `featureFlagMiddleware.js`, `featureFlags.js`) and frontend components (`ProductReviews.jsx`, `StarRating.jsx`, `ProductDetail.jsx`, `featureFlags.js`). Public reviews are gated off by default for initial launch (`ADR-010`); post-launch reactivation is deferred under [BACKLOG.md CC-041](./BACKLOG.md#cc-041--reintroduce-product-reviews-and-customer-feedback-after-launch).
-- **Clean Up Untracked Root `src/`:** Confirm with project owner and remove stale `/src/` directory at the repository root.
+1. **Phase 1: Product Architecture and Secure Seller Backend Foundation — Completed (Verified on Isolated DBs)**
+   - Introduced `ProductVariant` (`product_variants`) with PostgreSQL constraints (`UNIQUE sku`, `UNIQUE ("productId", "combinationKey")`, positive price, non-negative integer stock, JSONB object check) and explicit `Product.inventoryMode` (`LEGACY` | `VARIANT`).
+   - Replaced `sequelize.sync({ alter: true })` with versioned additive migrations (`SequelizeMeta`, advisory lock, `ON DELETE RESTRICT` FK protections).
+   - Enforced internal-only seller access (`isApprovedSeller`, blocked public role escalation, added admin API & CLI provisioning, adjusted customer onboarding pages).
+   - Implemented transactional product/variant CRUD APIs (`/products/seller`, `/products/seller/:id`, `POST/PUT/DELETE /products`), SKU generation, strict allowlists/validation, Phase 1 publishing & legacy purchasing gates, and 35 automated backend tests.
+2. **Phase 2: Cloud Image Infrastructure — Planned**
+   - Integrate direct cloud object storage uploads (e.g., Cloudinary/signed upload URLs), image validation/lifecycle management, and orphan asset cleanup for `Product.imgs` (and variant-level media if later required).
+3. **Phase 3: Seller Product Management Frontend — Planned**
+   - Build dedicated Warm Boutique Cream (`#FFF9EE`) seller product management, creation, and variant editing UIs against the Phase 1 API contracts and Phase 2 cloud upload endpoints.
+4. **Phase 4: Customer-Facing Variant Commerce Integration — Planned**
+   - Extend `CartItem`, `OrderItem`, `cartController`, `paymentController`, `inventoryService`, `Dashboard.jsx`, `ProductDetail.jsx`, `CartSidebar.jsx`, and `Checkout.jsx` to be `variantId`-aware; derive storefront selectors from active `ProductVariant`s; lift Phase 1 activation gate (`validatePublishEligibility`).
+5. **Phase 5: End-to-End Verification — Planned**
+   - Full-stack E2E browser/API verification across seller creation, cloud uploads, publishing, customer variant selection, cart, checkout, fulfillment, and mock-product removal.
+6. **Phase 6: Visual Refinement — Planned**
+   - Standardize remaining dark-themed pages (`SellerDashboard.jsx`, `AdminDashboard.jsx`, `Profile.jsx`, `Checkout.jsx`) to Warm Boutique Cream (`DESIGN_GUIDELINES.md`) and polish responsive/accessibility details (`CC-025`, `CC-033`, `SignUp.jsx` mobile name row).
 
 ---
 
@@ -15,29 +26,19 @@
 
 | Priority | Item | Evidence / Location |
 | :--- | :--- | :--- |
-| **High** | **Fix `Profile.jsx` JWT email display** | `Profile.jsx` reads `user.email` from JWT, but `jwt.js` only signs `{ id, role, emailStatus }`. Either fetch user profile from a `/auth/me` endpoint or include safe display fields. |
-| **High** | **Razorpay automated refund on stock-out** | `paymentController.js` (`L108-113`) explicitly notes automated Razorpay refund is not implemented when `deductStockAtomically` fails post-payment. |
-| **Medium** | **Standardize `VITE_BACKEND_URL` fallback** | Auth & Admin pages omit `|| 'http://localhost:8080'` fallback present in storefront pages. |
-| **Medium** | **Mount or remove `xssSanitizer.js`** | `backend/src/middlewares/xssSanitizer.js` is implemented but not mounted in `backend/server.js`. |
-| **Medium** | **Guest cart merge on Google OAuth** | `authController.js` merges `guestId` cart on local `login`, but `googleCallback` does not. |
-| **Low** | **Populate `Order` math pipeline fields** | `Order.js` defines `subtotal`, `taxAmount`, `discountAmount`, `couponCode`, which are currently unused (`0`/`null`) in `paymentController.js`. |
-| **Low** | **Admin audit logs** | `backend/src/routes/adminRoutes.js` (`L18`) has a commented-out `// router.get('/audit-logs', adminController.getAuditLogs);` placeholder. |
+| **High** | **Fix `Profile.jsx` JWT email display** | `Profile.jsx` reads `user.email` from JWT, which signs `{ id, role, emailStatus, isApprovedSeller }`. |
+| **High** | **Razorpay automated refund on stock-out (`CC-005`)** | `paymentController.js` marks order `CANCELLED` when `deductStockAtomically` fails post-payment without calling Razorpay refund API. |
+| **High** | **P0 fulfillment & payment blockers (`CC-001`–`CC-004`)** | See [BACKLOG.md](./BACKLOG.md#critical-release-blockers); `initiateCheckout` input/stock/status validation hardened in Phase 1, remaining P0 items require dedicated release-gate work. |
+| **Medium** | **Standardize `VITE_BACKEND_URL` fallback (`CC-026`)** | Auth & Admin pages omit `|| 'http://localhost:8080'` fallback. |
+| **Medium** | **Mount or remove `xssSanitizer.js` (`CC-038`)** | `backend/src/middlewares/xssSanitizer.js` is not mounted in `backend/server.js`. |
+| **Medium** | **Guest cart merge on Google OAuth (`CC-021`)** | `authController.js` merges `guestId` cart on local `login`, but `googleCallback` does not. |
+| **Low** | **Populate `Order` math pipeline fields (`CC-027`)** | `Order.js` defines `subtotal`, `taxAmount`, `discountAmount`, `couponCode` (`0`/`null` in `paymentController.js`). |
+| **Low** | **Admin audit logs (`CC-028`)** | `backend/src/routes/adminRoutes.js` has a commented-out `getAuditLogs` placeholder. |
 
 ---
 
-## 3. Proposed Technical Debt & Tooling Improvements
+## 3. Technical Debt & Tooling
 
-- **Resolve ESLint Errors:** Fix the 25 ESLint errors and 2 warnings in `frontend/` (`npm run lint`) and add a `lint` / `start` / `dev` script to `backend/package.json`.
-- **Unify UI Theme:** Migrate `Profile.jsx` and `AdminDashboard.jsx` from legacy `#0A0A0A` dark theme to the Warm Boutique Cream (`#FFF9EE`) design system, and remove unused `frontend/src/sharedStyles.js`.
-- **Align Product Categories:** Reconcile `Dashboard.jsx` (`Tableware`, `Bags & Pouches`, `Beddings`) with `SellerDashboard.jsx` (`Apparel` default) and `backend/seed.js`.
-- **Clean Up Dependencies:** Remove misplaced `express-mongo-sanitize` from `frontend/package.json` and duplicate `bcrypt`/`bcryptjs` in `backend/package.json`.
-- **Database Migrations & Env Port:** Replace `sequelize.sync({ alter: true })` with versioned Sequelize migrations before production, and read `process.env.PORT || 8080` in `backend/server.js`.
-- **Automated Testing:** Establish backend API tests and frontend component/E2E tests (none currently exist).
-
----
-
-## 4. Needs Clarification from Project Owner
-
-- Are `subtotal`, `taxAmount`, `discountAmount`, and `couponCode` planned for an upcoming checkout/promotions milestone?
-- Are admin audit logs (`/admin/audit-logs`) still in scope?
-- What is the target deployment platform and production database/migration strategy?
+- **ESLint Issues (`CC-039`):** 20 remaining pre-existing lint problems (18 errors, 2 warnings) in `frontend/`; zero in Phase 1 backend tests.
+- **Root `src/` Cleanup (`CC-037`):** Stale `/src/components/` awaiting owner confirmation for deletion.
+- **Post-Launch Reviews (`CC-041`):** Temporarily gated off behind `PRODUCT_REVIEWS_ENABLED` / `VITE_PRODUCT_REVIEWS_ENABLED`.

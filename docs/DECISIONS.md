@@ -2,8 +2,8 @@
 
 > **Scope & Authority:** Records decisions observed in the codebase. Rationales explicitly documented in code comments are marked **Verified**; rationales deduced from implementation structure are marked **Inferred**.
 
-## ADR-001: PostgreSQL + Sequelize with `sync({ alter: true })`
-- **Status:** Active (`backend/server.js`, `backend/src/config/database.js`)
+## ADR-001: PostgreSQL + Sequelize with `sync({ alter: true })` *(Superseded by ADR-011)*
+- **Status:** Superseded for server boot by [ADR-011](#adr-011-versioned-additive-migrations-and-boot-time-schema-safety) (`backend/server.js`, `backend/src/config/database.js`)
 - **Decision:** Use PostgreSQL with Sequelize ORM, UUID v4 primary keys across all tables, and `sequelize.sync({ alter: true })` on server boot instead of migration files.
 - **Rationale:**
   - **Verified:** UUIDs prevent sequential ID guessing attacks (`Order.js` comment). `DECIMAL(10, 2)` is used for monetary fields to avoid JS floating-point precision errors (`Order.js` comment).
@@ -26,8 +26,8 @@
 
 ## ADR-005: Anti-Deadlock Row Locking for Stock Deduction
 - **Status:** Active (`backend/src/services/inventoryService.js`)
-- **Decision:** Deduct inventory after Razorpay payment verification by sorting `OrderItem`s by `productId`, opening a managed Sequelize transaction, and acquiring `LOCK.UPDATE` (`SELECT ... FOR UPDATE`) on each `Product` row.
-- **Rationale:** **Verified** (`inventoryService.js` comments: deterministic `productId` sort order prevents circular deadlocks under concurrent checkouts; `LOCK.UPDATE` prevents overselling).
+- **Decision:** Deduct inventory after Razorpay payment verification by sorting `OrderItem`s by `productId`, opening an explicit Sequelize transaction (`sequelize.transaction()` with explicit `commit()`/`rollback()`), and acquiring `LOCK.UPDATE` (`SELECT ... FOR UPDATE`) on each `Product` row.
+- **Rationale:** **Verified** (`inventoryService.js` comments: deterministic `productId` sort order prevents circular deadlocks under concurrent checkouts; `LOCK.UPDATE` prevents overselling). Phase 1 also enforces `inventoryMode === 'LEGACY'` inside the lock so variant-managed products cannot enter legacy stock deduction.
 
 ## ADR-006: Constant-Time Razorpay Signature Verification
 - **Status:** Active (`backend/src/controllers/paymentController.js`)
@@ -58,3 +58,35 @@
   - When disabled, frontend review UI and API requests are skipped (`ProductDetail.jsx`, `ProductReviews.jsx`) and backend review routes (`/reviews/*`, `/products/:id/reviews*`) return `404 Not Found` via `requireProductReviewsEnabled`.
   - Reactivating the full review experience requires enabling **both** `VITE_PRODUCT_REVIEWS_ENABLED=true` (with a frontend Vite rebuild) and `PRODUCT_REVIEWS_ENABLED=true` (with a backend server restart).
   - Reintroduction of customer reviews and potential post-launch feedback workflows will be revisited once Coloured Corners begins receiving genuine customer feedback (tracked in [BACKLOG.md CC-041](./BACKLOG.md#cc-041--reintroduce-product-reviews-and-customer-feedback-after-launch)).
+
+---
+
+## ADR-011: Versioned Additive Migrations and Boot-Time Schema Safety
+- **Status:** Active (`backend/src/migrations/migrator.js`, `backend/src/migrations/steps/`, `backend/scripts/migrate.js`, `backend/server.js`)
+- **Decision:** Replace `sequelize.sync({ alter: true })` on server boot with a zero-dependency Sequelize v6 / PostgreSQL versioned migration runner tracked in `"SequelizeMeta"` and protected by a PostgreSQL advisory lock. Non-production boots run pending additive migrations automatically; production boots run `assertNoPendingMigrations()` and refuse startup if migrations have not been applied. Destructive automatic `down` migrations are intentionally omitted.
+- **Rationale & Trade-offs:** `sync({ alter: true })` accumulated 64 duplicate unique constraints on existing tables, cannot safely evolve custom `CHECK` constraints or `ON DELETE RESTRICT` foreign keys, and risks destructive production alterations. Writing a lightweight programmatic runner around Sequelize's `QueryInterface` avoids adding `umzug`/`sequelize-cli` dependencies while preserving full compatibility with `"SequelizeMeta"` if adopted later.
+
+## ADR-012: `ProductVariant` Table with JSONB Attributes and Explicit `inventoryMode` Compatibility Boundary
+- **Status:** Active (`backend/src/models/Product.js`, `backend/src/models/ProductVariant.js`, `backend/src/validators/productValidator.js`, `backend/src/services/productService.js`)
+- **Decision:** Model independently priced and stocked product configurations in a dedicated `product_variants` table (`Product 1:N ProductVariant`), storing canonicalized display attributes (`color`, `size`, with `colour` aliased to `color`) in `JSONB` alongside a deterministic unique `combinationKey` (`'DEFAULT'` or sorted lowercase JSON tuple string). Distinguish legacy parent-stocked items from new variant-managed items via an explicit `products.inventoryMode` (`'LEGACY' | 'VARIANT'`) column, treating parent `price` and `pStock` on `'VARIANT'` products as server-derived read-only projections.
+- **Rationale & Trade-offs:** JSONB + `UNIQUE ("productId", "combinationKey")` supports simple default variants, single-axis variants, and sparse two-axis subsets without an over-engineered EAV schema, while enforcing combination uniqueness at the PostgreSQL level. An explicit `inventoryMode` column avoids fragile inference from variant counts (a simple product with 1 default variant is still `'VARIANT'`).
+
+## ADR-013: Reserved Parent Reference SKU Namespace (`PRD-`) and Collision-Resistant Variant SKUs
+- **Status:** Active (`backend/src/utils/skuGenerator.js`, `backend/src/services/productService.js`)
+- **Decision:** Reserve `PRD-<CAT>-<8char>` strictly for parent `products.sku` rows on `'VARIANT'` products and reject custom variant SKUs beginning with `PRD-`. Auto-generate variant SKUs using `<CAT>-<6char>` cryptographic tokens plus attribute abbreviations and batch disambiguation (`TW`, `BP`, `BD` for the three approved categories), enforcing uniqueness across both `products.sku` and `product_variants.sku` with bounded retry on concurrent auto-SKU collisions.
+- **Rationale & Trade-offs:** Because `products.sku` remains `NOT NULL UNIQUE` for legacy compatibility, separating parent reference identifiers into `PRD-` and validating cross-table uniqueness prevents ambiguous competing purchasable SKUs across tables without requiring PostgreSQL global sequences or `COUNT(*) + 1` locking bottlenecks.
+
+## ADR-014: Internal-Only Seller Access via `isApprovedSeller` and Public Escalation Lockout
+- **Status:** Active (`backend/src/models/User.js`, `backend/src/middlewares/authMiddleware.js`, `backend/src/controllers/authController.js`, `backend/src/controllers/adminController.js`, `backend/scripts/manage-seller.js`)
+- **Decision:** Add `isApprovedSeller` (default `false`), `sellerApprovedAt`, and `sellerApprovedBy` to `users`, enforce `requireInternalSeller` (`ADMIN` or email-verified `SELLER` with `isApprovedSeller === true`) on seller product and order routes, reject non-`CUSTOMER` role requests in `POST /auth/register` and `PUT /auth/update-role` (`403`), and provide both protected admin approval/revocation endpoints and a local CLI provisioning tool. Existing self-registered `SELLER` accounts are preserved without demotion or suspension, but disabled for seller management until explicitly approved.
+- **Rationale & Trade-offs:** Rejecting public privilege escalation alone would leave previously self-assigned `SELLER` accounts trusted. Separating `role` preservation from explicit `isApprovedSeller` authorization avoids destructive data edits while guaranteeing immediate revocation via `protect`'s live DB lookup. `ADMIN` product management remains scoped to `sellerId === req.user.id` (`CC-024`) pending a separate cross-seller override decision.
+
+## ADR-015: Draft-Only Safe Permanent Deletion and `ON DELETE RESTRICT` Foreign Key Protections
+- **Status:** Active (`backend/src/models/index.js`, `backend/src/models/Review.js`, `backend/src/services/productService.js`, Migration `002`)
+- **Decision:** Restrict permanent deletion (`DELETE /products/:id`) to `DRAFT` products owned by the requester with zero `OrderItem`, `CartItem`, and `Review` records, executed inside a `LOCK.UPDATE` transaction on the parent `Product`. Simultaneously upgrade `order_items.productId`, `cart_items.productId`, `reviews.productId`, and `product_variants.productId` foreign keys to `ON DELETE RESTRICT` while preserving `User` → `Review` `ON DELETE CASCADE`.
+- **Rationale & Trade-offs:** Application-level dependency queries alone are vulnerable to concurrent `INSERT` races under PostgreSQL `READ COMMITTED`, especially when `ON DELETE CASCADE` was configured on `order_items` and `reviews`. Combining `FOR UPDATE` parent locking with `ON DELETE RESTRICT` enforces referential safety at both layers while preserving existing user-deletion review cleanup.
+
+## ADR-016: Phase 1 Transition Gate Blocking Activation and Legacy Purchasing of Variant Drafts
+- **Status:** Active (`backend/src/validators/productValidator.js`, `backend/src/controllers/productController.js`, `cartController.js`, `paymentController.js`, `backend/src/services/inventoryService.js`, `frontend/src/pages/SellerDashboard.jsx`)
+- **Decision:** Keep all `VARIANT` products strictly in `DRAFT` status during Phase 1 via a centralized `validatePublishEligibility` boundary, exclude `VARIANT` and `DRAFT` items from public `/products` and `/products/:id`, reject them in `/cart` and `/payments/checkout` (`/orders/checkout`), guard `deductStockAtomically`, and pause legacy creation and variant editing in `SellerDashboard.jsx`.
+- **Rationale & Trade-offs:** Because existing cart, checkout, and order line items still key solely on `productId` without `variantId` (Phase 4 scope), allowing `VARIANT` products to publish early would cause customers to purchase unselectable/untracked configurations or corrupt parent stock. Legacy `ACTIVE` products remain fully shoppable throughout the transition.

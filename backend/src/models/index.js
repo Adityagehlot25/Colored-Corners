@@ -3,6 +3,7 @@ const sequelize = require('../config/database');
 // 1. Import all individual models
 const User = require('./User');
 const Product = require('./Product');
+const ProductVariant = require('./ProductVariant');
 const Order = require('./Order');
 const OrderItem = require('./OrderItem');
 const Cart = require('./Cart');
@@ -19,12 +20,15 @@ Order.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 Order.hasMany(OrderItem, { foreignKey: 'orderId', as: 'items' });
 OrderItem.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 
-// Product <-> OrderItem (One-to-Many)
-// This lets us easily fetch which product belongs to an order item
-Product.hasMany(OrderItem, { foreignKey: 'productId', as: 'orderItems' });
+// Product <-> OrderItem (One-to-Many, protected against destructive product deletion cascades)
+Product.hasMany(OrderItem, { foreignKey: 'productId', as: 'orderItems', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 OrderItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 
-// --- NEW: Cart Relationships ---
+// Product <-> ProductVariant (One-to-Many)
+Product.hasMany(ProductVariant, { foreignKey: 'productId', as: 'variants', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+ProductVariant.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
+
+// --- Cart Relationships ---
 
 // A Cart belongs to a User (if they are logged in)
 User.hasOne(Cart, { foreignKey: 'userId', as: 'cart' });
@@ -34,17 +38,17 @@ Cart.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 Cart.hasMany(CartItem, { foreignKey: 'cartId', as: 'items' });
 CartItem.belongsTo(Cart, { foreignKey: 'cartId', as: 'cart' });
 
-// A CartItem belongs to a Product (so we can fetch product details inside the cart)
-Product.hasMany(CartItem, { foreignKey: 'productId', as: 'cartItemDetails' });
+// A CartItem belongs to a Product (protected against destructive product deletion cascades)
+Product.hasMany(CartItem, { foreignKey: 'productId', as: 'cartItemDetails', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 CartItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 
-// --- NEW: Review Relationships ---
+// --- Review Relationships ---
 
-// Product <-> Review (One-to-Many)
-Product.hasMany(Review, { foreignKey: 'productId', as: 'reviews', onDelete: 'CASCADE', hooks: true });
+// Product <-> Review (One-to-Many, protected against destructive product deletion cascades)
+Product.hasMany(Review, { foreignKey: 'productId', as: 'reviews', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 Review.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 
-// User <-> Review (One-to-Many)
+// User <-> Review (One-to-Many, preserves existing user-deletion cascade behavior)
 User.hasMany(Review, { foreignKey: 'userId', as: 'reviews', onDelete: 'CASCADE', hooks: true });
 Review.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
@@ -53,9 +57,10 @@ module.exports = {
   sequelize,
   User,
   Product,
+  ProductVariant,
   Order,
   OrderItem,
   Cart,
   CartItem,
-  Review
+  Review,
 };

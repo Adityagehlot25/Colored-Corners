@@ -17,6 +17,8 @@ export default function VerifyEmail() {
     const verifyToken = async () => {
       try {
         await axios.get(`${backendUrl}/auth/verify-email/${token}`);
+        sessionStorage.removeItem('pendingVerificationEmail');
+        sessionStorage.removeItem('pendingVerificationEmailSent');
         setStatus('✅ Email verified successfully! Redirecting to login...');
         setTimeout(() => navigate('/signin'), 3000);
       } catch (err) {

@@ -14,7 +14,7 @@ const Review = sequelize.define('Review', {
       model: 'products',
       key: 'id',
     },
-    onDelete: 'CASCADE',
+    onDelete: 'RESTRICT',
     onUpdate: 'CASCADE',
   },
   userId: {
