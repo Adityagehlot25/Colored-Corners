@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   computeInventorySummary,
@@ -217,20 +217,14 @@ export default function SellerProductsPage() {
           </p>
         </div>
 
-        {/* Reserved Phase 3B Add Product Action */}
+        {/* Active Add Product CTA */}
         <div className="flex flex-col sm:items-end gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled
-            aria-disabled="true"
-            title="New product creation opens in Phase 3B"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[10px] bg-[#DBD0BC]/70 border border-[#DBD0BC] text-[#5C5140] font-inter text-sm font-medium cursor-not-allowed opacity-85"
+          <Link
+            to="/seller/products/new"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors shadow-xs"
           >
             <span aria-hidden="true">+</span> Add Product
-          </button>
-          <span className="font-inter text-xs text-[#5C5140]/80">
-            Product creation arrives in Phase 3B
-          </span>
+          </Link>
         </div>
       </div>
 
@@ -402,11 +396,19 @@ export default function SellerProductsPage() {
           </button>
         </div>
       ) : inventory.length === 0 ? (
-        <div className="rounded-2xl border border-[#E8E1D3] bg-white p-10 text-center space-y-2.5">
-          <h2 className="font-instrument text-3xl text-[#3A332B]">No Products Yet</h2>
-          <p className="font-inter text-sm text-[#5C5140] max-w-md mx-auto leading-relaxed">
-            Your seller catalogue is currently empty. Products will appear here once created; the guided product builder arrives in Phase 3B.
-          </p>
+        <div className="rounded-2xl border border-[#E8E1D3] bg-white p-10 text-center space-y-4">
+          <div className="space-y-2">
+            <h2 className="font-instrument text-3xl text-[#3A332B]">No Products Yet</h2>
+            <p className="font-inter text-sm text-[#5C5140] max-w-md mx-auto leading-relaxed">
+              Your seller catalogue is currently empty. Create your first draft product with cloud images and optional variants.
+            </p>
+          </div>
+          <Link
+            to="/seller/products/new"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors shadow-xs"
+          >
+            <span aria-hidden="true">+</span> Add Your First Product
+          </Link>
         </div>
       ) : filteredProducts.length === 0 ? (
         <div className="rounded-2xl border border-[#E8E1D3] bg-white p-10 text-center space-y-3">
@@ -540,15 +542,12 @@ export default function SellerProductsPage() {
                                 : `Inspect (${metrics.totalVariantCount})`}
                           </button>
 
-                          <button
-                            type="button"
-                            disabled
-                            aria-disabled="true"
-                            title="Variant editing arrives in Phase 3B"
-                            className="px-3 py-1.5 rounded-lg border border-[#E8E1D3] bg-[#FAF6EE] text-xs font-inter font-medium text-[#5C5140]/70 cursor-not-allowed"
+                          <Link
+                            to={`/seller/products/${product.id}/edit`}
+                            className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-xs font-inter font-medium text-[#3A332B] hover:bg-[#FAF4E8] transition-colors"
                           >
-                            Edit (Phase 3B)
-                          </button>
+                            Edit
+                          </Link>
                         </>
                       ) : (
                         <>

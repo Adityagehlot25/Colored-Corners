@@ -59,6 +59,10 @@ Coloured Corners uses a **Warm Boutique Cream** aesthetic:
   - Status indicators (`StatusBadge.jsx`) always pair color tint + dot with explicit text (`Draft`, `Active`, `Out of Stock`, `Legacy`, `Variant-Managed`).
   - Missing or failed product thumbnails render a neutral `#E1E1D7` / `#DBD0BC` SVG placeholder (`ProductThumbnail.jsx`) using the `INVENTORY_THUMBNAIL` (`w_200`) delivery profile.
   - `LegacyEditModal.jsx` and `DeleteProductDialog.jsx` adopt Warm Boutique Cream surfaces (`#FFF9EE`, `#DBD0BC`, `#5C5140`, `#9A3424` destructive CTA).
+- **Shared Product Editor (`frontend/src/pages/seller/SellerProductEditorPage.jsx`, Phase 3B):**
+  - Structured single-page 2-column layout on desktop (main 4-section form column + sticky `340px` status/save & live `ProductCardPreview` column) stacking cleanly to single column on tablet/mobile without horizontal overflow.
+  - Uses Warm Boutique Cream section cards (`bg-white`, `border-[#E8E1D3]`), `#FAF4E8` mode toggles/bulk bars/summaries, `Instrument Serif` section titles, `Inter` labels/controls/validation text, and `GALLERY_THUMBNAIL` (`w_300`) / `CATALOGUE_CARD` (`w_600`) image delivery profiles.
+  - `ProductCardPreview.jsx` mirrors storefront `ProductCard` square `#E1E1D7` image proportions and `#DBD0BC` CTA while remaining explicitly labeled `Preview Only` and non-interactive.
 
 ---
 

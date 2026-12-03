@@ -22,6 +22,7 @@ import ChooseRole from './pages/ChooseRole';
 import Dashboard from './pages/Dashboard';
 import SellerLayout from './components/seller/SellerLayout';
 import SellerProductsPage from './pages/seller/SellerProductsPage';
+import SellerProductEditorPage from './pages/seller/SellerProductEditorPage';
 import SellerOrdersPage from './pages/seller/SellerOrdersPage';
 import AdminDashboard from './pages/AdminDashboard';
 import ProductDetail from './pages/ProductDetail';
@@ -72,6 +73,8 @@ export default function App() {
           <Route element={<SellerLayout />}>
             <Route path="/seller-dashboard" element={<SellerProductsPage />} />
             <Route path="/seller/products" element={<SellerProductsPage />} />
+            <Route path="/seller/products/new" element={<SellerProductEditorPage />} />
+            <Route path="/seller/products/:id/edit" element={<SellerProductEditorPage />} />
             <Route path="/seller/orders" element={<SellerOrdersPage />} />
           </Route>
           <Route path="/admin-dashboard" element={<AdminDashboard />} />

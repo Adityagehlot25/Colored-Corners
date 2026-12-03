@@ -12,9 +12,15 @@ function SellerSidebarContent({
   isOrdersActive,
   newOrdersCount,
   onNavigateLink,
+  onGuardedLinkClick,
   onLogout,
   onCloseMobile,
 }) {
+  const handleNavClick = (e, to) => {
+    if (onNavigateLink) onNavigateLink();
+    if (onGuardedLinkClick) onGuardedLinkClick(e, to);
+  };
+
   return (
     <div className="flex flex-col h-full justify-between p-5">
       <div>
@@ -22,7 +28,7 @@ function SellerSidebarContent({
         <div className="flex items-start justify-between gap-2 pb-5 border-b border-[#E8E1D3]">
           <Link
             to="/"
-            onClick={onNavigateLink}
+            onClick={(e) => handleNavClick(e, '/')}
             className="flex items-center gap-3 group min-w-0"
           >
             <BrandLogo className="w-9 h-10 shrink-0 transition-transform duration-200 group-hover:scale-105" />
@@ -51,7 +57,7 @@ function SellerSidebarContent({
         <nav aria-label="Seller Workspace Navigation" className="mt-6 flex flex-col gap-1.5">
           <Link
             to="/seller/products"
-            onClick={onNavigateLink}
+            onClick={(e) => handleNavClick(e, '/seller/products')}
             aria-current={isProductsActive ? 'page' : undefined}
             className={`flex items-center justify-between px-3.5 py-2.5 rounded-[10px] font-inter text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C5140] ${
               isProductsActive
@@ -71,7 +77,7 @@ function SellerSidebarContent({
 
           <Link
             to="/seller/orders"
-            onClick={onNavigateLink}
+            onClick={(e) => handleNavClick(e, '/seller/orders')}
             aria-current={isOrdersActive ? 'page' : undefined}
             className={`flex items-center justify-between px-3.5 py-2.5 rounded-[10px] font-inter text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C5140] ${
               isOrdersActive
@@ -107,7 +113,7 @@ function SellerSidebarContent({
       <div className="pt-4 border-t border-[#E8E1D3] flex flex-col gap-1.5">
         <Link
           to="/dashboard"
-          onClick={onNavigateLink}
+          onClick={(e) => handleNavClick(e, '/dashboard')}
           className="flex items-center gap-2.5 px-3.5 py-2 rounded-[10px] font-inter text-sm font-medium text-[#5C5140] hover:text-[#3A332B] hover:bg-[#DBD0BC]/40 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C5140]"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -119,7 +125,7 @@ function SellerSidebarContent({
 
         <Link
           to="/profile"
-          onClick={onNavigateLink}
+          onClick={(e) => handleNavClick(e, '/profile')}
           className="flex items-center gap-2.5 px-3.5 py-2 rounded-[10px] font-inter text-sm font-medium text-[#5C5140] hover:text-[#3A332B] hover:bg-[#DBD0BC]/40 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#5C5140]"
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -167,6 +173,15 @@ export default function SellerLayout() {
 
   const inventoryReqSeqRef = useRef(0);
   const ordersReqSeqRef = useRef(0);
+  const bootstrappedTokenRef = useRef(null);
+  const authStatusRef = useRef(authStatus);
+  const navigationGuardRef = useRef(null);
+
+  const updateAuthState = useCallback((nextStatus, nextMessage = '') => {
+    authStatusRef.current = nextStatus;
+    setAuthStatus(nextStatus);
+    setAuthMessage(nextMessage);
+  }, []);
 
   const clearPrivateWorkspaceData = useCallback(() => {
     setInventory([]);
@@ -174,24 +189,32 @@ export default function SellerLayout() {
   }, []);
 
   const handleSessionFailure = useCallback(
-    (err, fallbackMsg) => {
+    (err, fallbackMsg, requestToken = null) => {
       const classified = classifySellerApiError(err, fallbackMsg);
+      if (classified.kind === 'canceled') {
+        return { handled: false, classified };
+      }
+
+      if (requestToken && requestToken !== localStorage.getItem('token')) {
+        return { handled: true, classified: { kind: 'stale', status: null, message: '' } };
+      }
+
       if (classified.kind === 'unauthenticated') {
         localStorage.removeItem('token');
+        bootstrappedTokenRef.current = null;
         clearPrivateWorkspaceData();
-        setAuthStatus('expired');
-        setAuthMessage(classified.message);
+        updateAuthState('expired', classified.message);
         return { handled: true, classified };
       }
       if (classified.kind === 'forbidden') {
+        bootstrappedTokenRef.current = null;
         clearPrivateWorkspaceData();
-        setAuthStatus('denied');
-        setAuthMessage(classified.message);
+        updateAuthState('denied', classified.message);
         return { handled: true, classified };
       }
       return { handled: false, classified };
     },
-    [clearPrivateWorkspaceData]
+    [clearPrivateWorkspaceData, updateAuthState]
   );
 
   const loadOrders = useCallback(
@@ -205,12 +228,19 @@ export default function SellerLayout() {
 
       try {
         const data = await fetchSellerOrders({ token, signal });
-        if (reqId !== ordersReqSeqRef.current) return;
+        if (reqId !== ordersReqSeqRef.current || token !== localStorage.getItem('token')) return;
         setOrders(data);
         setOrdersStatus('ready');
       } catch (err) {
-        const { handled, classified } = handleSessionFailure(err, 'Failed to load orders.');
-        if (classified.kind === 'canceled' || reqId !== ordersReqSeqRef.current) return;
+        const preliminary = classifySellerApiError(err, 'Failed to load orders.');
+        if (
+          preliminary.kind === 'canceled' ||
+          reqId !== ordersReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
+        const { handled, classified } = handleSessionFailure(err, 'Failed to load orders.', token);
         if (handled) return;
         setOrdersStatus('error');
         setOrdersError(classified.message);
@@ -223,7 +253,8 @@ export default function SellerLayout() {
     async ({ signal } = {}) => {
       const token = localStorage.getItem('token');
       if (!token) {
-        setAuthStatus('unauthenticated');
+        bootstrappedTokenRef.current = null;
+        updateAuthState('unauthenticated');
         return;
       }
 
@@ -233,65 +264,95 @@ export default function SellerLayout() {
 
       try {
         const data = await fetchSellerInventory({ token, signal });
-        if (reqId !== inventoryReqSeqRef.current) return;
+        if (reqId !== inventoryReqSeqRef.current || token !== localStorage.getItem('token')) return;
+        bootstrappedTokenRef.current = token;
         setInventory(data);
         setInventoryStatus('ready');
-        setAuthStatus('authorized');
-        setAuthMessage('');
+        updateAuthState('authorized', '');
       } catch (err) {
-        const { handled, classified } = handleSessionFailure(err, 'Failed to load inventory.');
-        if (classified.kind === 'canceled' || reqId !== inventoryReqSeqRef.current) return;
+        const preliminary = classifySellerApiError(err, 'Failed to load inventory.');
+        if (
+          preliminary.kind === 'canceled' ||
+          reqId !== inventoryReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
+        const { handled, classified } = handleSessionFailure(err, 'Failed to load inventory.', token);
         if (handled) return;
         setInventoryStatus('error');
         setInventoryError(classified.message);
       }
     },
-    [handleSessionFailure]
+    [handleSessionFailure, updateAuthState]
   );
 
   const verifyAndBootstrap = useCallback(
     async (signal) => {
       const token = localStorage.getItem('token');
       if (!token) {
-        setAuthStatus('unauthenticated');
+        bootstrappedTokenRef.current = null;
+        updateAuthState('unauthenticated');
         return;
       }
 
       const reqId = ++inventoryReqSeqRef.current;
-      setAuthStatus('checking');
-      setAuthMessage('');
+      updateAuthState('checking', '');
       setInventoryStatus('loading');
       setInventoryError('');
 
       try {
         const invData = await fetchSellerInventory({ token, signal });
-        if (reqId !== inventoryReqSeqRef.current) return;
+        if (reqId !== inventoryReqSeqRef.current || token !== localStorage.getItem('token')) return;
+        bootstrappedTokenRef.current = token;
         setInventory(invData);
         setInventoryStatus('ready');
-        setAuthStatus('authorized');
+        updateAuthState('authorized', '');
         loadOrders({ signal });
       } catch (err) {
-        const { handled, classified } = handleSessionFailure(
+        const preliminary = classifySellerApiError(
           err,
           'Unable to connect to the seller service. Please try again.'
         );
-        if (classified.kind === 'canceled' || reqId !== inventoryReqSeqRef.current) return;
+        if (
+          preliminary.kind === 'canceled' ||
+          reqId !== inventoryReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
+
+        const { handled, classified } = handleSessionFailure(
+          err,
+          'Unable to connect to the seller service. Please try again.',
+          token
+        );
         if (handled) return;
 
+        bootstrappedTokenRef.current = null;
         clearPrivateWorkspaceData();
-        setAuthStatus('error');
-        setAuthMessage(classified.message);
+        updateAuthState('error', classified.message);
         setInventoryStatus('error');
         setInventoryError(classified.message);
       }
     },
-    [clearPrivateWorkspaceData, handleSessionFailure, loadOrders]
+    [clearPrivateWorkspaceData, handleSessionFailure, loadOrders, updateAuthState]
   );
 
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
+      bootstrappedTokenRef.current = null;
       navigate(`/signin?redirect=${encodeURIComponent(location.pathname)}`, { replace: true });
+      return;
+    }
+
+    // Preserve the mounted Outlet (including active product editor form & uploads)
+    // across in-workspace navigation while the verified token remains unchanged.
+    if (
+      authStatusRef.current === 'authorized' &&
+      bootstrappedTokenRef.current === token
+    ) {
       return;
     }
 
@@ -317,8 +378,44 @@ export default function SellerLayout() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileMenuOpen]);
 
+  const registerNavigationGuard = useCallback((guardFn) => {
+    navigationGuardRef.current = guardFn;
+    return () => {
+      if (navigationGuardRef.current === guardFn) {
+        navigationGuardRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleGuardedLinkClick = useCallback(
+    (e, targetPath) => {
+      if (navigationGuardRef.current && targetPath !== location.pathname) {
+        const shouldBlock = navigationGuardRef.current(targetPath);
+        if (shouldBlock) {
+          e.preventDefault();
+        }
+      }
+    },
+    [location.pathname]
+  );
+
+  const upsertInventoryProduct = useCallback((savedProduct) => {
+    if (!savedProduct?.id) return;
+    setInventory((prev) => {
+      const exists = prev.some((p) => p.id === savedProduct.id);
+      if (exists) {
+        return prev.map((p) => (p.id === savedProduct.id ? savedProduct : p));
+      }
+      return [savedProduct, ...prev];
+    });
+  }, []);
+
   const handleLogout = () => {
+    if (navigationGuardRef.current && navigationGuardRef.current('/signin')) {
+      return;
+    }
     localStorage.removeItem('token');
+    bootstrappedTokenRef.current = null;
     clearPrivateWorkspaceData();
     window.location.href = '/signin';
   };
@@ -430,13 +527,16 @@ export default function SellerLayout() {
   }
 
   const isProductsActive =
-    location.pathname === '/seller/products' || location.pathname === '/seller-dashboard';
+    location.pathname === '/seller-dashboard' ||
+    location.pathname === '/seller/products' ||
+    location.pathname.startsWith('/seller/products/');
   const isOrdersActive = location.pathname === '/seller/orders';
   const newOrdersCount = orders.filter((o) => o.status === 'PAID').length;
 
   const outletContext = {
     inventory,
     setInventory,
+    upsertInventoryProduct,
     inventoryStatus,
     inventoryError,
     refreshInventory: loadInventory,
@@ -446,6 +546,7 @@ export default function SellerLayout() {
     ordersError,
     refreshOrders: loadOrders,
     handleSessionFailure,
+    registerNavigationGuard,
   };
 
   return (
@@ -460,13 +561,18 @@ export default function SellerLayout() {
           isOrdersActive={isOrdersActive}
           newOrdersCount={newOrdersCount}
           onNavigateLink={() => setMobileMenuOpen(false)}
+          onGuardedLinkClick={handleGuardedLinkClick}
           onLogout={handleLogout}
         />
       </aside>
 
       {/* Mobile Compact Top Header */}
       <header className="lg:hidden sticky top-0 z-30 bg-[#FFF9EE]/95 backdrop-blur-sm border-b border-[#E8E1D3] px-4 py-3 flex items-center justify-between gap-3">
-        <Link to="/" className="flex items-center gap-2.5 min-w-0">
+        <Link
+          to="/"
+          onClick={(e) => handleGuardedLinkClick(e, '/')}
+          className="flex items-center gap-2.5 min-w-0"
+        >
           <BrandLogo className="w-8 h-9 shrink-0" />
           <div className="min-w-0">
             <span className="block font-instrument text-xl leading-none text-[#3A332B] truncate">
@@ -482,6 +588,7 @@ export default function SellerLayout() {
           <nav aria-label="Quick Seller Navigation" className="hidden sm:flex items-center gap-1.5">
             <Link
               to="/seller/products"
+              onClick={(e) => handleGuardedLinkClick(e, '/seller/products')}
               className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium transition-colors ${
                 isProductsActive ? 'bg-[#5C5140] text-[#FFF9EE]' : 'text-[#3A332B] hover:bg-[#DBD0BC]/50'
               }`}
@@ -490,6 +597,7 @@ export default function SellerLayout() {
             </Link>
             <Link
               to="/seller/orders"
+              onClick={(e) => handleGuardedLinkClick(e, '/seller/orders')}
               className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium flex items-center gap-1.5 transition-colors ${
                 isOrdersActive ? 'bg-[#5C5140] text-[#FFF9EE]' : 'text-[#3A332B] hover:bg-[#DBD0BC]/50'
               }`}
@@ -546,6 +654,7 @@ export default function SellerLayout() {
               isOrdersActive={isOrdersActive}
               newOrdersCount={newOrdersCount}
               onNavigateLink={() => setMobileMenuOpen(false)}
+              onGuardedLinkClick={handleGuardedLinkClick}
               onLogout={handleLogout}
               onCloseMobile={() => setMobileMenuOpen(false)}
             />
@@ -555,7 +664,7 @@ export default function SellerLayout() {
 
       {/* Main Content Area */}
       <main className="flex-1 min-w-0 px-4 py-6 sm:px-6 lg:px-10 lg:py-8">
-        <div className="max-w-[1160px] mx-auto">
+        <div className="max-w-[1220px] mx-auto">
           <Outlet context={outletContext} />
         </div>
       </main>

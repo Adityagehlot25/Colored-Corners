@@ -7,7 +7,12 @@ function buildAuthHeaders(token) {
 }
 
 export function classifySellerApiError(err, fallbackMessage = 'Request failed. Please try again.') {
-  if (axios.isCancel?.(err) || err?.code === 'ERR_CANCELED' || err?.name === 'AbortError' || err?.name === 'CanceledError') {
+  if (
+    axios.isCancel?.(err) ||
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError'
+  ) {
     return { kind: 'canceled', status: null, message: '' };
   }
 
@@ -30,19 +35,55 @@ export function classifySellerApiError(err, fallbackMessage = 'Request failed. P
     };
   }
 
+  if (status === 404) {
+    return {
+      kind: 'not_found',
+      status,
+      message: serverMessage || 'The requested product or image resource could not be found.',
+    };
+  }
+
   if (status === 409) {
     return {
       kind: 'conflict',
       status,
-      message: serverMessage || 'This operation conflicts with the current product state.',
+      message: serverMessage || 'This operation conflicts with the current persisted state.',
     };
   }
 
-  if (status === 400 || status === 404) {
+  if (status === 413) {
+    return {
+      kind: 'payload_too_large',
+      status,
+      message: serverMessage || 'File exceeds the maximum allowed upload size (5 MiB).',
+    };
+  }
+
+  if (status === 429) {
+    return {
+      kind: 'rate_limit',
+      status,
+      message:
+        serverMessage ||
+        'Upload rate or storage quota limit reached. Please wait or discard unused images before retrying.',
+    };
+  }
+
+  if (status === 400 || status === 422) {
     return {
       kind: 'validation',
       status,
       message: serverMessage || fallbackMessage,
+    };
+  }
+
+  if (!err?.response || err?.code === 'ECONNABORTED' || status === 408 || status === 504) {
+    return {
+      kind: 'uncertain',
+      status,
+      message:
+        serverMessage ||
+        'The request timed out or lost connection. Check My Products before retrying to avoid duplicates.',
     };
   }
 
@@ -69,15 +110,66 @@ export async function fetchSellerProductById({ token, productId, signal } = {}) 
   return res.data;
 }
 
-export async function updateProductById({ token, productId, payload } = {}) {
+export async function createSellerProduct({ token, payload, timeout = 30000 } = {}) {
+  const res = await axios.post(`${BACKEND_URL}/products`, payload, {
+    headers: buildAuthHeaders(token),
+    timeout,
+  });
+  return res.data;
+}
+
+export async function updateProductById({ token, productId, payload, timeout = 30000 } = {}) {
   const res = await axios.put(`${BACKEND_URL}/products/${productId}`, payload, {
     headers: buildAuthHeaders(token),
+    timeout,
   });
   return res.data;
 }
 
 export async function deleteProductById({ token, productId } = {}) {
   const res = await axios.delete(`${BACKEND_URL}/products/${productId}`, {
+    headers: buildAuthHeaders(token),
+  });
+  return res.data;
+}
+
+export async function uploadSellerProductImage({
+  token,
+  file,
+  signal,
+  onUploadProgress,
+  timeout = 45000,
+} = {}) {
+  const formData = new FormData();
+  formData.append('image', file);
+
+  const res = await axios.post(`${BACKEND_URL}/media/products/upload`, formData, {
+    headers: buildAuthHeaders(token),
+    signal,
+    timeout,
+    onUploadProgress: (evt) => {
+      if (typeof onUploadProgress !== 'function') return;
+      if (evt && typeof evt.total === 'number' && evt.total > 0) {
+        const pct = Math.min(100, Math.max(0, Math.round((evt.loaded * 100) / evt.total)));
+        onUploadProgress(pct);
+      } else {
+        onUploadProgress(null);
+      }
+    },
+  });
+  return res.data;
+}
+
+export async function fetchSellerProductImage({ token, imageId, signal } = {}) {
+  const res = await axios.get(`${BACKEND_URL}/media/products/${imageId}`, {
+    headers: buildAuthHeaders(token),
+    signal,
+  });
+  return res.data;
+}
+
+export async function discardSellerProductImage({ token, imageId } = {}) {
+  const res = await axios.delete(`${BACKEND_URL}/media/products/${imageId}`, {
     headers: buildAuthHeaders(token),
   });
   return res.data;
@@ -91,7 +183,13 @@ export async function fetchSellerOrders({ token, signal } = {}) {
   return Array.isArray(res.data) ? res.data : [];
 }
 
-export async function updateSellerOrderStatus({ token, orderId, status, carrier = null, trackingId = null } = {}) {
+export async function updateSellerOrderStatus({
+  token,
+  orderId,
+  status,
+  carrier = null,
+  trackingId = null,
+} = {}) {
   const payload = { status };
   if (carrier) payload.carrier = carrier;
   if (trackingId) payload.trackingId = trackingId;

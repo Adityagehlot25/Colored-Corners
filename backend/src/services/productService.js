@@ -13,6 +13,7 @@ const {
   MAX_VARIANTS_PER_PRODUCT,
   MAX_IMAGES_PER_PRODUCT,
   MAX_IMAGE_URL_LENGTH,
+  MAX_PG_INT,
 } = require('../constants/productConstants');
 const {
   IMAGE_STATES,
@@ -58,6 +59,12 @@ function computeDerivedParentMetrics(variants) {
   let totalStock = 0;
   for (const variant of activeVariants) {
     totalStock += Number(variant.stock);
+    if (!Number.isSafeInteger(totalStock) || totalStock > MAX_PG_INT) {
+      throw new AppError(
+        400,
+        `Total available stock across enabled variants cannot exceed ${MAX_PG_INT}.`
+      );
+    }
   }
 
   return {
@@ -546,6 +553,9 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
         throw new AppError(consistency.status || 400, consistency.message);
       }
 
+      // Validate derived aggregate stock bounds before writing any variant mutations
+      const derived = computeDerivedParentMetrics(projectedAll);
+
       // Verify no duplicate SKUs within the projected set itself
       const seenSkusInProduct = new Set();
       for (const v of projectedAll) {
@@ -665,7 +675,6 @@ async function updateManagedProduct({ productId, sellerId, payload }) {
         detachedImageIds = imgResult.detachedImageIds;
       }
 
-      const derived = computeDerivedParentMetrics(projectedAll);
       product.price = derived.price;
       product.pStock = derived.pStock;
       product.changed('updatedAt', true);

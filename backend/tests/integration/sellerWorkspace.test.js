@@ -290,4 +290,85 @@ describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => 
     const revokedOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: sellerA.token });
     assert.equal(revokedOrdersRes.status, 403);
   });
+
+  it('enforces aggregate variant stock INT4 boundaries cleanly on create and update without partial writes', async () => {
+    const MAX_PG_INT = 2147483647;
+
+    // 1. Valid boundary: enabled sum === MAX_PG_INT while a disabled variant also holds stock
+    const atBoundaryRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: {
+        name: 'Boundary Stock Product',
+        category: 'Tableware',
+        facets: { material: 'Clay', weave: 'Hand-spun' },
+        variants: [
+          { attributes: { color: 'Sand' }, price: '299.00', stock: 2147483640, isActive: true },
+          { attributes: { color: 'Clay' }, price: '349.00', stock: 7, isActive: true },
+          { attributes: { color: 'Obsidian' }, price: '399.00', stock: 500, isActive: false },
+        ],
+      },
+    });
+    assert.equal(atBoundaryRes.status, 201);
+    assert.equal(atBoundaryRes.data.pStock, MAX_PG_INT);
+
+    const sandVariant = atBoundaryRes.data.variants.find((v) => v.attributes.color === 'Sand');
+    const clayVariant = atBoundaryRes.data.variants.find((v) => v.attributes.color === 'Clay');
+    const obsidianVariant = atBoundaryRes.data.variants.find((v) => v.attributes.color === 'Obsidian');
+
+    // 2. Overflow on POST /products (enabled sum > MAX_PG_INT) returns 400 with zero partial rows
+    const postOverflow = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: {
+        name: 'Overflow Creation Attempt',
+        category: 'Tableware',
+        variants: [
+          { attributes: { color: 'A' }, price: '100.00', stock: 2147483640, isActive: true },
+          { attributes: { color: 'B' }, price: '100.00', stock: 8, isActive: true },
+        ],
+      },
+    });
+    assert.equal(postOverflow.status, 400);
+    assert.match(postOverflow.data.message, /cannot exceed 2147483647/);
+
+    const invAfterOverflowCreate = await jsonRequest(srv.baseUrl, 'GET', '/products/seller', {
+      token: sellerA.token,
+    });
+    assert.equal(invAfterOverflowCreate.data.length, 1);
+
+    // 3. Overflow on PUT /products/:id (re-enabling Obsidian or increasing Clay stock) fails atomically with 400
+    const putOverflow = await jsonRequest(srv.baseUrl, 'PUT', `/products/${atBoundaryRes.data.id}`, {
+      token: sellerA.token,
+      body: {
+        expectedUpdatedAt: atBoundaryRes.data.updatedAt,
+        variants: [
+          { id: clayVariant.id, stock: 8 },
+        ],
+      },
+    });
+    assert.equal(putOverflow.status, 400);
+    assert.match(putOverflow.data.message, /cannot exceed 2147483647/);
+
+    const reloaded = await jsonRequest(srv.baseUrl, 'GET', `/products/seller/${atBoundaryRes.data.id}`, {
+      token: sellerA.token,
+    });
+    assert.equal(reloaded.status, 200);
+    assert.equal(reloaded.data.pStock, MAX_PG_INT);
+    assert.equal(reloaded.data.variants.find((v) => v.id === clayVariant.id).stock, 7);
+
+    // 4. Valid update preserving unknown facets, null-deleting material, and removing one variant
+    const validUpdate = await jsonRequest(srv.baseUrl, 'PUT', `/products/${atBoundaryRes.data.id}`, {
+      token: sellerA.token,
+      body: {
+        expectedUpdatedAt: reloaded.data.updatedAt,
+        facets: { material: null, countryOfOrigin: 'India' },
+        variants: [{ id: sandVariant.id, stock: 10 }],
+        removeVariantIds: [obsidianVariant.id],
+      },
+    });
+    assert.equal(validUpdate.status, 200);
+    assert.equal(validUpdate.data.pStock, 17);
+    assert.equal(validUpdate.data.variants.length, 2);
+    assert.deepEqual(validUpdate.data.facets, { weave: 'Hand-spun', countryOfOrigin: 'India' });
+    assert.equal(validUpdate.data.variants.find((v) => v.id === sandVariant.id).sku, sandVariant.sku);
+  });
 });
