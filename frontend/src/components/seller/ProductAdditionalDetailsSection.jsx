@@ -2,6 +2,7 @@ import { DETAIL_FACET_FIELDS, MAX_FACET_VALUE_LENGTH } from '../../utils/product
 
 export default function ProductAdditionalDetailsSection({
   details,
+  isDisabled = false,
   fieldErrors,
   preservedUnknownFacetKeys = [],
   onChangeDetail,
@@ -41,13 +42,14 @@ export default function ProductAdditionalDetailsSection({
               <input
                 id={`facet-input-${field.key}`}
                 type="text"
+                disabled={isDisabled}
                 maxLength={MAX_FACET_VALUE_LENGTH}
                 value={val}
                 onChange={(e) => onChangeDetail(field.key, e.target.value)}
                 placeholder={field.placeholder}
                 aria-invalid={Boolean(errorMsg)}
                 aria-describedby={errorMsg ? `facet-error-${field.key}` : undefined}
-                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] placeholder:text-[#5C5140]/45 focus:outline-none ${
+                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] placeholder:text-[#5C5140]/45 focus:outline-none disabled:bg-[#FAF4E8] disabled:opacity-75 ${
                   errorMsg ? 'border-[#9A3424]' : 'border-[#DBD0BC] focus:border-[#5C5140]'
                 }`}
               />

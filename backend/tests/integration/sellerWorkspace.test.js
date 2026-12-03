@@ -371,4 +371,131 @@ describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => 
     assert.deepEqual(validUpdate.data.facets, { weave: 'Hand-spun', countryOfOrigin: 'India' });
     assert.equal(validUpdate.data.variants.find((v) => v.id === sandVariant.id).sku, sandVariant.sku);
   });
+
+  it('persists simple isActive=false availability, sparse configurable matrices, stale-version 409, and revoked seller 403', async () => {
+    // 1. Simple product created with disabled default variant (isActive: false)
+    const createDisabledSimple = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: {
+        name: 'Disabled Simple Cushion',
+        category: 'Beddings',
+        variants: [
+          {
+            attributes: {},
+            price: '549.00',
+            stock: 15,
+            isActive: false,
+          },
+        ],
+      },
+    });
+    assert.equal(createDisabledSimple.status, 201, JSON.stringify(createDisabledSimple.data));
+    assert.equal(createDisabledSimple.data.status, 'DRAFT');
+    assert.equal(createDisabledSimple.data.pStock, 0);
+    assert.equal(createDisabledSimple.data.variants.length, 1);
+    assert.equal(createDisabledSimple.data.variants[0].isActive, false);
+    assert.equal(createDisabledSimple.data.variants[0].stock, 15);
+
+    const originalSimpleVar = createDisabledSimple.data.variants[0];
+
+    // Excluded from public /products while DRAFT
+    const publicList = await jsonRequest(srv.baseUrl, 'GET', '/products');
+    assert.equal(publicList.status, 200);
+    assert.equal(
+      publicList.data.some((p) => p.id === createDisabledSimple.data.id),
+      false
+    );
+
+    // Update keeping isActive: false (preserving UUID and SKU), then re-enable
+    const stillDisabledUpdate = await jsonRequest(
+      srv.baseUrl,
+      'PUT',
+      `/products/${createDisabledSimple.data.id}`,
+      {
+        token: sellerA.token,
+        body: {
+          expectedUpdatedAt: createDisabledSimple.data.updatedAt,
+          variants: [
+            {
+              id: originalSimpleVar.id,
+              price: '575.00',
+              stock: 15,
+              isActive: false,
+            },
+          ],
+        },
+      }
+    );
+    assert.equal(stillDisabledUpdate.status, 200);
+    assert.equal(stillDisabledUpdate.data.pStock, 0);
+    assert.equal(stillDisabledUpdate.data.variants[0].isActive, false);
+    assert.equal(stillDisabledUpdate.data.variants[0].sku, originalSimpleVar.sku);
+
+    const reEnableUpdate = await jsonRequest(
+      srv.baseUrl,
+      'PUT',
+      `/products/${createDisabledSimple.data.id}`,
+      {
+        token: sellerA.token,
+        body: {
+          expectedUpdatedAt: stillDisabledUpdate.data.updatedAt,
+          variants: [
+            {
+              id: originalSimpleVar.id,
+              isActive: true,
+            },
+          ],
+        },
+      }
+    );
+    assert.equal(reEnableUpdate.status, 200);
+    assert.equal(reEnableUpdate.data.pStock, 15);
+    assert.equal(reEnableUpdate.data.variants[0].isActive, true);
+
+    // 2. Stale expectedUpdatedAt concurrency conflict (409)
+    const staleUpdateRes = await jsonRequest(
+      srv.baseUrl,
+      'PUT',
+      `/products/${createDisabledSimple.data.id}`,
+      {
+        token: sellerA.token,
+        body: {
+          expectedUpdatedAt: createDisabledSimple.data.updatedAt,
+          name: 'Should Fail Stale Version',
+        },
+      }
+    );
+    assert.equal(staleUpdateRes.status, 409);
+    assert.match(staleUpdateRes.data.message, /modified since it was loaded/i);
+
+    // 3. Sparse configurable product round-trip (Red/Blue x S/M excluding Blue+M)
+    const sparseCreate = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: {
+        name: 'Sparse Ceramic Vase Set',
+        category: 'Tableware',
+        variants: [
+          { attributes: { color: 'Red', size: 'S' }, price: '700.00', stock: 3, isActive: true },
+          { attributes: { color: 'Red', size: 'M' }, price: '900.00', stock: 2, isActive: true },
+          { attributes: { color: 'Blue', size: 'S' }, price: '750.00', stock: 5, isActive: true },
+        ],
+      },
+    });
+    assert.equal(sparseCreate.status, 201, JSON.stringify(sparseCreate.data));
+    assert.equal(sparseCreate.data.variants.length, 3);
+    assert.equal(sparseCreate.data.pStock, 10);
+
+    const fetchedSparse = await jsonRequest(srv.baseUrl, 'GET', `/products/seller/${sparseCreate.data.id}`, {
+      token: sellerA.token,
+    });
+    assert.equal(fetchedSparse.status, 200);
+    assert.equal(fetchedSparse.data.variants.length, 3);
+
+    // 4. Mid-session seller privilege revocation returns 403 and fails closed
+    await User.update({ isApprovedSeller: false }, { where: { id: sellerB.user.id } });
+    const afterRevokeRes = await jsonRequest(srv.baseUrl, 'GET', '/products/seller', {
+      token: sellerB.token,
+    });
+    assert.equal(afterRevokeRes.status, 403);
+  });
 });

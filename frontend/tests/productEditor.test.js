@@ -12,6 +12,7 @@ import {
   buildUpdateProductPayload,
   computeEditorVariantSummary,
   generateConfigurableMatrix,
+  getRetainedLegacyCount,
   hydrateEditorStateFromProduct,
   normalizeOptionList,
   validateCustomSkuInput,
@@ -27,6 +28,7 @@ import {
   removeOrStageGalleryItem,
   reorderGalleryItems,
 } from '../src/utils/galleryQueue.js';
+import { classifySellerApiError } from '../src/utils/sellerApi.js';
 
 describe('Phase 3B Variant Helpers & Validation', () => {
   it('validates decimal money, whole stock, and custom SKUs strictly', () => {
@@ -389,5 +391,190 @@ describe('Phase 3B Image Manager Queue & Lifecycle Helpers', () => {
     await Promise.all([runTask(), runTask(), runTask(), runTask(), runTask()]);
     assert.equal(peak, 2);
     runner.dispose();
+  });
+});
+
+describe('Phase 3C Hardening Regressions', () => {
+  it('preserves simple product isActive=false availability across hydrate, summary, create, and update', () => {
+    const simpleDisabled = {
+      id: 'prod-simple-off',
+      name: 'Simple Draft',
+      category: 'Cushion Covers',
+      desc: 'Test description',
+      imageMode: 'MANAGED',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+      facets: {},
+      images: [],
+      variants: [
+        {
+          id: 'var-def-1',
+          sku: 'CC-AAA-DEF',
+          attributes: {},
+          price: '499.00',
+          stock: 18,
+          isActive: false,
+        },
+      ],
+    };
+
+    const hydrated = hydrateEditorStateFromProduct(simpleDisabled);
+    assert.equal(hydrated.mode, EDITOR_MODES.SIMPLE);
+    assert.equal(hydrated.simple.isActive, false);
+
+    const summary = computeEditorVariantSummary({
+      mode: hydrated.mode,
+      simple: hydrated.simple,
+      configurableRows: [],
+    });
+    assert.equal(summary.totalAvailableStock, 0);
+    assert.equal(summary.enabledCount, 0);
+    assert.equal(summary.disabledCount, 1);
+    assert.equal(summary.allDisabled, true);
+
+    const createPayload = buildCreateProductPayload(hydrated);
+    assert.deepEqual(createPayload.variants, [
+      {
+        attributes: {},
+        price: '499.00',
+        stock: 18,
+        isActive: false,
+        sku: 'CC-AAA-DEF',
+      },
+    ]);
+
+    hydrated.simple.price = '525.00';
+    const updatePayload = buildUpdateProductPayload({
+      initialProduct: simpleDisabled,
+      state: hydrated,
+    });
+    assert.deepEqual(updatePayload.variants, [
+      {
+        id: 'var-def-1',
+        price: '525.00',
+        stock: 18,
+        isActive: false,
+      },
+    ]);
+  });
+
+  it('preserves sparse previously-excluded combinations across hydrate and option regeneration', () => {
+    const sparseProduct = {
+      id: 'prod-sparse',
+      name: 'Sparse Pitcher',
+      category: 'Tableware',
+      imageMode: 'MANAGED',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+      facets: {},
+      images: [],
+      variants: [
+        { id: 'v-rs', sku: 'TW-1', attributes: { color: 'Red', size: 'S' }, price: '700.00', stock: 3, isActive: true },
+        { id: 'v-rm', sku: 'TW-2', attributes: { color: 'Red', size: 'M' }, price: '900.00', stock: 2, isActive: true },
+        { id: 'v-bs', sku: 'TW-3', attributes: { color: 'Blue', size: 'S' }, price: '750.00', stock: 5, isActive: true },
+      ],
+    };
+
+    const hydrated = hydrateEditorStateFromProduct(sparseProduct);
+    assert.deepEqual(hydrated.colors, ['Red', 'Blue']);
+    assert.deepEqual(hydrated.sizes, ['S', 'M']);
+    assert.equal(hydrated.configurableRows.length, 4);
+
+    const blueMedium = hydrated.configurableRows.find(
+      (r) => r.attributes.color === 'Blue' && r.attributes.size === 'M'
+    );
+    assert.ok(blueMedium);
+    assert.equal(blueMedium.included, false);
+    assert.equal(blueMedium.isPreviouslyExcluded, true);
+    assert.equal(blueMedium.id, null);
+
+    // Adding a third colour must keep Blue/M excluded while generating Green/S and Green/M as included
+    const regenerated = generateConfigurableMatrix({
+      colors: ['Red', 'Blue', 'Green'],
+      sizes: hydrated.sizes,
+      existingRows: hydrated.configurableRows,
+      persistedVariants: sparseProduct.variants,
+    });
+    assert.equal(regenerated.ok, true);
+    assert.equal(regenerated.rows.length, 6);
+
+    const blueMedAfter = regenerated.rows.find(
+      (r) => r.attributes.color === 'Blue' && r.attributes.size === 'M'
+    );
+    const greenSmallAfter = regenerated.rows.find(
+      (r) => r.attributes.color === 'Green' && r.attributes.size === 'S'
+    );
+    assert.equal(blueMedAfter.included, false);
+    assert.equal(blueMedAfter.isPreviouslyExcluded, true);
+    assert.equal(greenSmallAfter.included, true);
+    assert.equal(greenSmallAfter.isPreviouslyExcluded, false);
+  });
+
+  it('enforces combined legacy+managed 10-image cap and legacy replace confirmation', () => {
+    const legacyUrls = ['https://example.com/1.jpg', 'https://example.com/2.jpg', 'https://example.com/3.jpg'];
+    assert.equal(getRetainedLegacyCount({ legacyUrls, legacyGalleryAction: 'keep' }), 3);
+    assert.equal(getRetainedLegacyCount({ legacyUrls, legacyGalleryAction: 'replace' }), 0);
+
+    const baseState = hydrateEditorStateFromProduct({
+      id: 'prod-legacy-mix',
+      name: 'Legacy Mix Product',
+      category: 'Tableware',
+      imageMode: 'LEGACY_URLS',
+      imgs: legacyUrls,
+      images: [],
+      variants: [{ id: 'v1', sku: 'TW-L1', attributes: {}, price: '500.00', stock: 5, isActive: true }],
+    });
+
+    // 8 uploaded images + 3 kept legacy URLs = 11 -> must fail client validation
+    baseState.galleryItems = Array.from({ length: 8 }, (_, idx) => ({
+      localId: `u-${idx}`,
+      kind: 'UPLOADED',
+      assetId: `asset-${idx}`,
+      status: 'uploaded',
+    }));
+    baseState.legacyGalleryAction = 'keep';
+
+    const overCapValidation = validateEditorForm({
+      isEditMode: true,
+      initialProduct: { variants: [{ id: 'v1' }] },
+      state: baseState,
+    });
+    assert.equal(overCapValidation.ok, false);
+    assert.match(overCapValidation.fieldErrors.gallery, /Total product gallery cannot exceed 10 images/);
+
+    // Switching to 'replace' frees the 3 legacy slots, but requires explicit confirmLegacyReplace
+    baseState.legacyGalleryAction = 'replace';
+    baseState.confirmLegacyReplace = false;
+    const unconfirmedReplace = validateEditorForm({
+      isEditMode: true,
+      initialProduct: { variants: [{ id: 'v1' }] },
+      state: baseState,
+    });
+    assert.equal(unconfirmedReplace.ok, false);
+    assert.ok(unconfirmedReplace.fieldErrors.confirmLegacyReplace);
+
+    baseState.confirmLegacyReplace = true;
+    const confirmedReplace = validateEditorForm({
+      isEditMode: true,
+      initialProduct: { variants: [{ id: 'v1' }] },
+      state: baseState,
+    });
+    assert.equal(confirmedReplace.ok, true);
+  });
+
+  it('distinguishes stale_conflict 409 from generic conflict 409 in sellerApi', () => {
+    const staleErr = classifySellerApiError({
+      response: {
+        status: 409,
+        data: { message: 'This product was modified since it was loaded. Refresh and try again.' },
+      },
+    });
+    assert.equal(staleErr.kind, 'stale_conflict');
+
+    const skuConflictErr = classifySellerApiError({
+      response: {
+        status: 409,
+        data: { message: 'Variant SKU "CC-001" already exists.' },
+      },
+    });
+    assert.equal(skuConflictErr.kind, 'conflict');
   });
 });

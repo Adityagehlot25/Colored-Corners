@@ -23,6 +23,7 @@ export default function ProductVariantsSection({
   persistedVariants = [],
   fieldErrors = {},
   variantErrors = {},
+  isDisabled = false,
   onSwitchMode,
   onChangeSimple,
   onChangeConfigurable,
@@ -161,9 +162,10 @@ export default function ProductVariantsSection({
         >
           <button
             type="button"
+            disabled={isDisabled}
             onClick={() => onSwitchMode(EDITOR_MODES.SIMPLE)}
             aria-pressed={mode === EDITOR_MODES.SIMPLE}
-            className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium transition-colors cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               mode === EDITOR_MODES.SIMPLE
                 ? 'bg-[#5C5140] text-[#FFF9EE]'
                 : 'text-[#3A332B] hover:bg-[#DBD0BC]/50'
@@ -173,9 +175,10 @@ export default function ProductVariantsSection({
           </button>
           <button
             type="button"
+            disabled={isDisabled}
             onClick={() => onSwitchMode(EDITOR_MODES.CONFIGURABLE)}
             aria-pressed={mode === EDITOR_MODES.CONFIGURABLE}
-            className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium transition-colors cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg font-inter text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               mode === EDITOR_MODES.CONFIGURABLE
                 ? 'bg-[#5C5140] text-[#FFF9EE]'
                 : 'text-[#3A332B] hover:bg-[#DBD0BC]/50'
@@ -189,9 +192,40 @@ export default function ProductVariantsSection({
       {/* Mode content */}
       {mode === EDITOR_MODES.SIMPLE ? (
         <div className="space-y-4">
-          <p className="font-inter text-xs text-[#5C5140]/85 bg-[#FAF4E8] border border-[#E8E1D3] rounded-xl px-3.5 py-2.5">
-            Creates and manages a single default configuration with no colour or size selection required.
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF4E8] border border-[#E8E1D3] rounded-xl px-3.5 py-2.5">
+            <p className="font-inter text-xs text-[#5C5140]/85">
+              Creates and manages a single default configuration with no colour or size selection required.
+            </p>
+            <div className="flex items-center gap-2">
+              <span className="font-inter text-xs font-medium text-[#3A332B]">
+                Listing Availability:
+              </span>
+              <button
+                type="button"
+                disabled={isDisabled}
+                onClick={() =>
+                  onChangeSimple({
+                    ...simple,
+                    isActive: simple.isActive === false,
+                  })
+                }
+                aria-pressed={simple.isActive !== false}
+                className={`px-3 py-1 rounded-full border font-inter text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                  simple.isActive !== false
+                    ? 'bg-[#E8EFE3] text-[#2F5233] border-[#C2D4B8]'
+                    : 'bg-[#FCECE9] text-[#9A3424] border-[#E8BEB7]'
+                }`}
+              >
+                {simple.isActive !== false ? 'Enabled' : 'Disabled'}
+              </button>
+            </div>
+          </div>
+
+          {simple.isActive === false && (
+            <p className="font-inter text-xs text-[#7D4E1D] bg-[#FAF4E8] border border-[#E8E1D3] rounded-xl px-3.5 py-2">
+              This simple variant is disabled — it contributes 0 available stock and remains hidden from active public listings while preserving its price, stock, and SKU.
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div>
@@ -202,11 +236,12 @@ export default function ProductVariantsSection({
                 id="simple-price-input"
                 type="text"
                 inputMode="decimal"
+                disabled={isDisabled}
                 value={simple.price}
                 onChange={(e) => onChangeSimple({ ...simple, price: e.target.value })}
                 placeholder="e.g., 899.00"
                 aria-invalid={Boolean(fieldErrors.simplePrice)}
-                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] focus:outline-none ${
+                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] focus:outline-none disabled:bg-[#FAF4E8] ${
                   fieldErrors.simplePrice ? 'border-[#9A3424]' : 'border-[#DBD0BC] focus:border-[#5C5140]'
                 }`}
               />
@@ -223,11 +258,12 @@ export default function ProductVariantsSection({
                 id="simple-stock-input"
                 type="text"
                 inputMode="numeric"
+                disabled={isDisabled}
                 value={simple.stock}
                 onChange={(e) => onChangeSimple({ ...simple, stock: e.target.value })}
                 placeholder="e.g., 20"
                 aria-invalid={Boolean(fieldErrors.simpleStock)}
-                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] focus:outline-none ${
+                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] focus:outline-none disabled:bg-[#FAF4E8] ${
                   fieldErrors.simpleStock ? 'border-[#9A3424]' : 'border-[#DBD0BC] focus:border-[#5C5140]'
                 }`}
               />
@@ -244,11 +280,12 @@ export default function ProductVariantsSection({
                 id="simple-sku-input"
                 type="text"
                 maxLength={64}
+                disabled={isDisabled}
                 value={simple.skuInput}
                 onChange={(e) => onChangeSimple({ ...simple, skuInput: e.target.value })}
                 placeholder={simple.id ? 'Existing SKU' : 'Auto-generated if blank'}
                 aria-invalid={Boolean(fieldErrors.simpleSku)}
-                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-mono text-sm text-[#3A332B] focus:outline-none ${
+                className={`w-full px-3.5 py-2.5 rounded-[10px] bg-white border font-mono text-sm text-[#3A332B] focus:outline-none disabled:bg-[#FAF4E8] ${
                   fieldErrors.simpleSku ? 'border-[#9A3424]' : 'border-[#DBD0BC] focus:border-[#5C5140]'
                 }`}
               />
@@ -278,6 +315,7 @@ export default function ProductVariantsSection({
                   id="variant-color-input"
                   type="text"
                   maxLength={MAX_ATTRIBUTE_VALUE_LENGTH}
+                  disabled={isDisabled}
                   value={colorInput}
                   onChange={(e) => setColorInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -287,12 +325,13 @@ export default function ProductVariantsSection({
                     }
                   }}
                   placeholder="e.g., Sage Green"
-                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-white border border-[#DBD0BC] font-inter text-sm text-[#3A332B] focus:outline-none focus:border-[#5C5140]"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-white border border-[#DBD0BC] font-inter text-sm text-[#3A332B] focus:outline-none focus:border-[#5C5140] disabled:bg-[#FAF4E8]"
                 />
                 <button
                   type="button"
+                  disabled={isDisabled}
                   onClick={() => handleAddOption('color')}
-                  className="px-3 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] font-inter text-xs font-medium hover:bg-[#3A332B] transition-colors cursor-pointer shrink-0"
+                  className="px-3 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] font-inter text-xs font-medium hover:bg-[#3A332B] transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Add
                 </button>
@@ -307,9 +346,10 @@ export default function ProductVariantsSection({
                       {c}
                       <button
                         type="button"
+                        disabled={isDisabled}
                         onClick={() => handleRemoveOption('color', c)}
                         aria-label={`Remove colour ${c}`}
-                        className="text-[#5C5140] hover:text-[#9A3424] cursor-pointer font-bold leading-none"
+                        className="text-[#5C5140] hover:text-[#9A3424] cursor-pointer font-bold leading-none disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         ×
                       </button>
@@ -329,6 +369,7 @@ export default function ProductVariantsSection({
                   id="variant-size-input"
                   type="text"
                   maxLength={MAX_ATTRIBUTE_VALUE_LENGTH}
+                  disabled={isDisabled}
                   value={sizeInput}
                   onChange={(e) => setSizeInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -338,12 +379,13 @@ export default function ProductVariantsSection({
                     }
                   }}
                   placeholder="e.g., Queen, 500 ml"
-                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-white border border-[#DBD0BC] font-inter text-sm text-[#3A332B] focus:outline-none focus:border-[#5C5140]"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-white border border-[#DBD0BC] font-inter text-sm text-[#3A332B] focus:outline-none focus:border-[#5C5140] disabled:bg-[#FAF4E8]"
                 />
                 <button
                   type="button"
+                  disabled={isDisabled}
                   onClick={() => handleAddOption('size')}
-                  className="px-3 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] font-inter text-xs font-medium hover:bg-[#3A332B] transition-colors cursor-pointer shrink-0"
+                  className="px-3 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] font-inter text-xs font-medium hover:bg-[#3A332B] transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Add
                 </button>
@@ -358,9 +400,10 @@ export default function ProductVariantsSection({
                       {s}
                       <button
                         type="button"
+                        disabled={isDisabled}
                         onClick={() => handleRemoveOption('size', s)}
                         aria-label={`Remove size ${s}`}
-                        className="text-[#5C5140] hover:text-[#9A3424] cursor-pointer font-bold leading-none"
+                        className="text-[#5C5140] hover:text-[#9A3424] cursor-pointer font-bold leading-none disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         ×
                       </button>
@@ -417,9 +460,10 @@ export default function ProductVariantsSection({
                 <label className="inline-flex items-center gap-2 font-inter text-xs font-semibold text-[#3A332B] cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={isDisabled}
                     checked={allIncludedSelected}
                     onChange={handleToggleSelectAllBulk}
-                    className="w-4 h-4 accent-[#5C5140]"
+                    className="w-4 h-4 accent-[#5C5140] disabled:opacity-40"
                   />
                   Select all included variants for bulk edit
                 </label>
@@ -433,16 +477,18 @@ export default function ProductVariantsSection({
                   <input
                     type="text"
                     inputMode="decimal"
+                    disabled={isDisabled}
                     value={bulkPrice}
                     onChange={(e) => setBulkPrice(e.target.value)}
                     placeholder="Bulk price (₹)"
                     aria-label="Bulk price in rupees"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white border border-[#DBD0BC] font-inter text-xs text-[#3A332B] focus:outline-none focus:border-[#5C5140]"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white border border-[#DBD0BC] font-inter text-xs text-[#3A332B] focus:outline-none focus:border-[#5C5140] disabled:bg-[#FAF4E8]"
                   />
                   <button
                     type="button"
+                    disabled={isDisabled}
                     onClick={handleApplyBulkPrice}
-                    className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     Apply Price
                   </button>
@@ -452,16 +498,18 @@ export default function ProductVariantsSection({
                   <input
                     type="text"
                     inputMode="numeric"
+                    disabled={isDisabled}
                     value={bulkStock}
                     onChange={(e) => setBulkStock(e.target.value)}
                     placeholder="Bulk stock"
                     aria-label="Bulk stock quantity"
-                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white border border-[#DBD0BC] font-inter text-xs text-[#3A332B] focus:outline-none focus:border-[#5C5140]"
+                    className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-white border border-[#DBD0BC] font-inter text-xs text-[#3A332B] focus:outline-none focus:border-[#5C5140] disabled:bg-[#FAF4E8]"
                   />
                   <button
                     type="button"
+                    disabled={isDisabled}
                     onClick={handleApplyBulkStock}
-                    className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer shrink-0"
+                    className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     Apply Stock
                   </button>
@@ -514,7 +562,7 @@ export default function ProductVariantsSection({
                         <label className="inline-flex items-center gap-2 font-inter text-xs text-[#5C5140] cursor-pointer">
                           <input
                             type="checkbox"
-                            disabled={!row.included}
+                            disabled={isDisabled || !row.included}
                             checked={row.included && row.selectedForBulk}
                             onChange={(e) =>
                               updateRow(row.localKey, { selectedForBulk: e.target.checked })
@@ -536,12 +584,16 @@ export default function ProductVariantsSection({
                             <span className="px-1.5 py-0.5 rounded bg-[#E8EFE3] text-[#2F5233] font-inter text-[10px] font-medium">
                               Saved
                             </span>
+                          ) : !row.included && row.isPreviouslyExcluded ? (
+                            <span className="px-1.5 py-0.5 rounded bg-[#FAF4E8] border border-[#DBD0BC] text-[#5C5140] font-inter text-[10px] font-medium">
+                              Previously excluded
+                            </span>
                           ) : (
                             <span className="px-1.5 py-0.5 rounded bg-[#EFE6D6] text-[#5C5140] font-inter text-[10px] font-medium">
                               New
                             </span>
                           )}
-                          {!row.included && (
+                          {!row.included && !row.isPreviouslyExcluded && (
                             <span className="px-1.5 py-0.5 rounded bg-[#FCECE9] text-[#9A3424] font-inter text-[10px] font-medium">
                               Excluded
                             </span>
@@ -557,7 +609,7 @@ export default function ProductVariantsSection({
                         <input
                           type="text"
                           inputMode="decimal"
-                          disabled={!row.included}
+                          disabled={isDisabled || !row.included}
                           value={row.price}
                           onChange={(e) => updateRow(row.localKey, { price: e.target.value })}
                           placeholder="0.00"
@@ -579,7 +631,7 @@ export default function ProductVariantsSection({
                         <input
                           type="text"
                           inputMode="numeric"
-                          disabled={!row.included}
+                          disabled={isDisabled || !row.included}
                           value={row.stock}
                           onChange={(e) => updateRow(row.localKey, { stock: e.target.value })}
                           placeholder="0"
@@ -601,7 +653,7 @@ export default function ProductVariantsSection({
                         <input
                           type="text"
                           maxLength={64}
-                          disabled={!row.included}
+                          disabled={isDisabled || !row.included}
                           value={row.skuInput}
                           onChange={(e) => updateRow(row.localKey, { skuInput: e.target.value })}
                           placeholder={row.id ? 'Existing SKU' : 'Auto SKU'}
@@ -620,10 +672,10 @@ export default function ProductVariantsSection({
                         <span className="lg:hidden font-inter text-xs text-[#5C5140]">Variant State</span>
                         <button
                           type="button"
-                          disabled={!row.included}
+                          disabled={isDisabled || !row.included}
                           onClick={() => updateRow(row.localKey, { isActive: !row.isActive })}
                           aria-pressed={row.isActive !== false}
-                          className={`px-2.5 py-1 rounded-full border font-inter text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                          className={`px-2.5 py-1 rounded-full border font-inter text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                             row.isActive !== false
                               ? 'bg-[#E8EFE3] text-[#2F5233] border-[#C2D4B8]'
                               : 'bg-[#EFE6D6] text-[#5C5140] border-[#DBD0BC]'
@@ -638,13 +690,14 @@ export default function ProductVariantsSection({
                         <span className="lg:hidden font-inter text-xs text-[#5C5140]">Combination</span>
                         <button
                           type="button"
+                          disabled={isDisabled}
                           onClick={() =>
                             updateRow(row.localKey, {
                               included: !row.included,
                               selectedForBulk: row.included ? false : row.selectedForBulk,
                             })
                           }
-                          className={`px-2.5 py-1 rounded-lg border font-inter text-[11px] font-medium cursor-pointer transition-colors ${
+                          className={`px-2.5 py-1 rounded-lg border font-inter text-[11px] font-medium cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
                             row.included
                               ? 'border-[#DBD0BC] bg-white text-[#5C5140] hover:bg-[#FCECE9] hover:text-[#9A3424]'
                               : 'border-[#5C5140] bg-[#5C5140] text-[#FFF9EE]'
@@ -679,9 +732,10 @@ export default function ProductVariantsSection({
           <label className="inline-flex items-center gap-2 font-inter text-xs font-medium text-[#3A332B] cursor-pointer">
             <input
               type="checkbox"
+              disabled={isDisabled}
               checked={confirmVariantRemovals}
               onChange={(e) => onToggleConfirmRemovals(e.target.checked)}
-              className="w-4 h-4 accent-[#9A3424]"
+              className="w-4 h-4 accent-[#9A3424] disabled:opacity-50"
             />
             I confirm permanent removal of {removedVariantCount} saved variant
             {removedVariantCount === 1 ? '' : 's'} on Save Changes

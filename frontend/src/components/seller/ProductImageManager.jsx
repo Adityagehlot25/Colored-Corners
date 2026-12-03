@@ -4,7 +4,7 @@ import {
   discardSellerProductImage,
   uploadSellerProductImage,
 } from '../../utils/sellerApi';
-import { MAX_IMAGES_PER_PRODUCT } from '../../utils/productEditor';
+import { getRetainedLegacyCount, MAX_IMAGES_PER_PRODUCT } from '../../utils/productEditor';
 import {
   createBoundedUploadRunner,
   makeCoverGalleryItem,
@@ -22,24 +22,41 @@ export default function ProductImageManager({
   legacyUrls = [],
   legacyGalleryAction = 'none',
   setLegacyGalleryAction,
+  confirmLegacyReplace = false,
+  onToggleConfirmLegacyReplace,
+  legacyReplaceError = '',
   galleryError = '',
+  isDisabled = false,
   onSessionFailure,
   onAfterGalleryChange,
 }) {
   const fileInputRef = useRef(null);
   const runnerRef = useRef(null);
   const controllersRef = useRef(new Map());
+  const inFlightLocalIdsRef = useRef(new Set());
   const cancelledLocalIdsRef = useRef(new Set());
   const sessionGenRef = useRef(0);
   const galleryItemsRef = useRef(galleryItems);
+  const retainedLegacyCountRef = useRef(getRetainedLegacyCount({ legacyUrls, legacyGalleryAction }));
+  const isDisabledRef = useRef(isDisabled);
 
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [selectionErrors, setSelectionErrors] = useState([]);
   const [draggedIndex, setDraggedIndex] = useState(null);
 
+  const retainedLegacyCount = getRetainedLegacyCount({ legacyUrls, legacyGalleryAction });
+
   useEffect(() => {
     galleryItemsRef.current = galleryItems;
   }, [galleryItems]);
+
+  useEffect(() => {
+    retainedLegacyCountRef.current = retainedLegacyCount;
+  }, [retainedLegacyCount]);
+
+  useEffect(() => {
+    isDisabledRef.current = isDisabled;
+  }, [isDisabled]);
 
   const getRunner = useCallback(() => {
     if (runnerRef.current == null) {
@@ -73,6 +90,10 @@ export default function ProductImageManager({
 
   const startUploadForItem = useCallback(
     (item) => {
+      if (isDisabledRef.current || inFlightLocalIdsRef.current.has(item.localId)) {
+        return;
+      }
+
       const gen = sessionGenRef.current;
       const token = localStorage.getItem('token');
       if (!token) {
@@ -80,6 +101,7 @@ export default function ProductImageManager({
         return;
       }
 
+      inFlightLocalIdsRef.current.add(item.localId);
       const abortController = new AbortController();
       controllersRef.current.set(item.localId, abortController);
 
@@ -115,7 +137,12 @@ export default function ProductImageManager({
             },
           });
 
-          if (gen !== sessionGenRef.current || cancelledLocalIdsRef.current.has(item.localId)) {
+          const stillExists = galleryItemsRef.current.some((e) => e.localId === item.localId);
+          if (
+            gen !== sessionGenRef.current ||
+            cancelledLocalIdsRef.current.has(item.localId) ||
+            !stillExists
+          ) {
             // Item was removed or editor unmounted while upload completed; try best-effort discard
             if (uploaded?.id && token === localStorage.getItem('token')) {
               discardSellerProductImage({ token, imageId: uploaded.id }).catch(() => {});
@@ -176,13 +203,15 @@ export default function ProductImageManager({
         })
         .finally(() => {
           controllersRef.current.delete(item.localId);
+          inFlightLocalIdsRef.current.delete(item.localId);
         });
     },
     [getRunner, onAfterGalleryChange, onSessionFailure, setGalleryItems]
   );
 
   const handleFilesAdded = (fileList) => {
-    const currentCount = galleryItemsRef.current.length;
+    if (isDisabledRef.current) return;
+    const currentCount = galleryItemsRef.current.length + retainedLegacyCountRef.current;
     const { acceptedItems, rejectedMessages } = prepareFilesForGallery({
       existingCount: currentCount,
       files: fileList,
@@ -200,7 +229,14 @@ export default function ProductImageManager({
   };
 
   const handleRetryItem = (item) => {
-    if (!item?.file) return;
+    if (
+      isDisabledRef.current ||
+      !item?.file ||
+      item.status !== 'failed' ||
+      inFlightLocalIdsRef.current.has(item.localId)
+    ) {
+      return;
+    }
     setSelectionErrors([]);
     setGalleryItems((prev) =>
       prev.map((entry) =>
@@ -213,11 +249,13 @@ export default function ProductImageManager({
   };
 
   const handleRemoveItem = async (localId) => {
+    if (isDisabledRef.current) return;
     const target = galleryItemsRef.current.find((i) => i.localId === localId);
     if (!target) return;
 
     if (target.status === 'queued' || target.status === 'uploading') {
       cancelledLocalIdsRef.current.add(localId);
+      inFlightLocalIdsRef.current.delete(localId);
       const ctrl = controllersRef.current.get(localId);
       if (ctrl) ctrl.abort();
       controllersRef.current.delete(localId);
@@ -264,8 +302,12 @@ export default function ProductImageManager({
   };
 
   const handleRestoreAttached = (stagedItem) => {
-    if (galleryItemsRef.current.length >= MAX_IMAGES_PER_PRODUCT) {
-      setSelectionErrors([`Cannot restore "${stagedItem.assetId}" — gallery already has ${MAX_IMAGES_PER_PRODUCT} images.`]);
+    if (isDisabledRef.current) return;
+    const currentEffectiveCount = galleryItemsRef.current.length + retainedLegacyCountRef.current;
+    if (currentEffectiveCount >= MAX_IMAGES_PER_PRODUCT) {
+      setSelectionErrors([
+        `Cannot restore "${stagedItem.assetId}" — gallery already uses ${currentEffectiveCount} of ${MAX_IMAGES_PER_PRODUCT} available image slots.`,
+      ]);
       return;
     }
     setRemovedAttachedItems((prev) => prev.filter((i) => i.localId !== stagedItem.localId));
@@ -274,17 +316,20 @@ export default function ProductImageManager({
   };
 
   const handleMove = (fromIndex, toIndex) => {
+    if (isDisabledRef.current) return;
     setGalleryItems((prev) => reorderGalleryItems(prev, fromIndex, toIndex));
     onAfterGalleryChange?.();
   };
 
   const handleMakeCover = (index) => {
+    if (isDisabledRef.current) return;
     setGalleryItems((prev) => makeCoverGalleryItem(prev, index));
     onAfterGalleryChange?.();
   };
 
   const hasLegacyUrls = Array.isArray(legacyUrls) && legacyUrls.length > 0;
-  const remainingSlots = Math.max(0, MAX_IMAGES_PER_PRODUCT - galleryItems.length);
+  const effectiveTotalCount = galleryItems.length + retainedLegacyCount;
+  const remainingSlots = Math.max(0, MAX_IMAGES_PER_PRODUCT - effectiveTotalCount);
 
   return (
     <section
@@ -301,7 +346,8 @@ export default function ProductImageManager({
           </p>
         </div>
         <span className="px-2.5 py-1 rounded-full bg-[#FAF4E8] border border-[#E8E1D3] font-inter text-xs font-medium text-[#3A332B]">
-          {galleryItems.length}/{MAX_IMAGES_PER_PRODUCT} images
+          {effectiveTotalCount}/{MAX_IMAGES_PER_PRODUCT} images
+          {retainedLegacyCount > 0 ? ` (includes ${retainedLegacyCount} kept legacy)` : ''}
         </span>
       </div>
 
@@ -328,27 +374,51 @@ export default function ProductImageManager({
             ))}
           </div>
           {setLegacyGalleryAction && (
-            <div className="flex flex-col sm:flex-row gap-3 pt-1 font-inter text-xs text-[#3A332B]">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="legacyGalleryAction"
-                  checked={legacyGalleryAction === 'keep'}
-                  onChange={() => setLegacyGalleryAction('keep')}
-                  className="accent-[#5C5140]"
-                />
-                Keep existing legacy image URLs
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="radio"
-                  name="legacyGalleryAction"
-                  checked={legacyGalleryAction === 'replace'}
-                  onChange={() => setLegacyGalleryAction('replace')}
-                  className="accent-[#5C5140]"
-                />
-                Replace legacy URLs with managed gallery on Save
-              </label>
+            <div className="space-y-2 pt-1">
+              <div className="flex flex-col sm:flex-row gap-3 font-inter text-xs text-[#3A332B]">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="legacyGalleryAction"
+                    disabled={isDisabled}
+                    checked={legacyGalleryAction === 'keep'}
+                    onChange={() => setLegacyGalleryAction('keep')}
+                    className="accent-[#5C5140] disabled:opacity-50"
+                  />
+                  Keep existing legacy image URLs
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="legacyGalleryAction"
+                    disabled={isDisabled}
+                    checked={legacyGalleryAction === 'replace'}
+                    onChange={() => setLegacyGalleryAction('replace')}
+                    className="accent-[#5C5140] disabled:opacity-50"
+                  />
+                  Replace legacy URLs with managed gallery on Save
+                </label>
+              </div>
+              {legacyGalleryAction === 'replace' && onToggleConfirmLegacyReplace && (
+                <div className="rounded-lg border border-[#E8BEB7] bg-[#FCECE9]/65 p-3 space-y-1.5">
+                  <label className="inline-flex items-start gap-2 font-inter text-xs text-[#3A332B] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={isDisabled}
+                      checked={confirmLegacyReplace}
+                      onChange={(e) => onToggleConfirmLegacyReplace(e.target.checked)}
+                      className="mt-0.5 w-4 h-4 accent-[#9A3424] disabled:opacity-50"
+                    />
+                    <span>
+                      I confirm permanently replacing the {legacyUrls.length} existing legacy image URL
+                      {legacyUrls.length === 1 ? '' : 's'} with the managed gallery on Save Changes.
+                    </span>
+                  </label>
+                  {legacyReplaceError && (
+                    <p className="font-inter text-xs font-medium text-[#9A3424]">{legacyReplaceError}</p>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -358,13 +428,13 @@ export default function ProductImageManager({
       <div
         onDragOver={(e) => {
           e.preventDefault();
-          if (remainingSlots > 0) setIsDraggingOver(true);
+          if (remainingSlots > 0 && !isDisabled) setIsDraggingOver(true);
         }}
         onDragLeave={() => setIsDraggingOver(false)}
         onDrop={(e) => {
           e.preventDefault();
           setIsDraggingOver(false);
-          if (e.dataTransfer?.files?.length) {
+          if (!isDisabled && e.dataTransfer?.files?.length) {
             handleFilesAdded(e.dataTransfer.files);
           }
         }}
@@ -380,7 +450,7 @@ export default function ProductImageManager({
           type="file"
           accept="image/jpeg,image/png,image/webp"
           multiple
-          disabled={remainingSlots === 0}
+          disabled={remainingSlots === 0 || isDisabled}
           onChange={(e) => {
             if (e.target.files?.length) {
               handleFilesAdded(e.target.files);
@@ -392,7 +462,9 @@ export default function ProductImageManager({
 
         <p className="font-inter text-sm font-medium text-[#3A332B]">
           {remainingSlots === 0
-            ? 'Gallery limit of 10 images reached'
+            ? retainedLegacyCount > 0
+              ? `Combined limit of ${MAX_IMAGES_PER_PRODUCT} images reached (${galleryItems.length} managed + ${retainedLegacyCount} kept legacy)`
+              : 'Gallery limit of 10 images reached'
             : 'Drag and drop images here, or browse from your device'}
         </p>
         <p className="font-inter text-xs text-[#5C5140]/75 mt-1">
@@ -400,7 +472,7 @@ export default function ProductImageManager({
         </p>
         <button
           type="button"
-          disabled={remainingSlots === 0}
+          disabled={remainingSlots === 0 || isDisabled}
           onClick={() => fileInputRef.current?.click()}
           className="mt-3 px-4 py-2 rounded-[10px] border border-[#DBD0BC] bg-white font-inter text-xs font-semibold text-[#3A332B] hover:bg-[#FAF4E8] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
@@ -431,16 +503,21 @@ export default function ProductImageManager({
                 ? item.previewUrl
                 : buildOptimizedImageUrl(item.secureUrl || item.previewUrl, 'GALLERY_THUMBNAIL');
             const isBusy =
-              item.status === 'queued' || item.status === 'uploading' || item.status === 'removing';
+              isDisabled ||
+              item.status === 'queued' ||
+              item.status === 'uploading' ||
+              item.status === 'removing';
 
             return (
               <div
                 key={item.localId}
                 draggable={!isBusy}
-                onDragStart={() => setDraggedIndex(idx)}
+                onDragStart={() => {
+                  if (!isBusy) setDraggedIndex(idx);
+                }}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={() => {
-                  if (draggedIndex !== null && draggedIndex !== idx) {
+                  if (!isBusy && draggedIndex !== null && draggedIndex !== idx) {
                     handleMove(draggedIndex, idx);
                   }
                   setDraggedIndex(null);
@@ -512,8 +589,9 @@ export default function ProductImageManager({
                   {item.status === 'failed' && item.file && (
                     <button
                       type="button"
+                      disabled={isDisabled}
                       onClick={() => handleRetryItem(item)}
-                      className="px-2.5 py-1 rounded-md border border-[#DBD0BC] bg-white font-inter text-[11px] font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer"
+                      className="px-2.5 py-1 rounded-md border border-[#DBD0BC] bg-white font-inter text-[11px] font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       Retry
                     </button>
@@ -522,8 +600,9 @@ export default function ProductImageManager({
                   {!isCover && item.status !== 'removing' && (
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => handleMakeCover(idx)}
-                      className="px-2 py-1 rounded-md border border-[#DBD0BC] bg-white font-inter text-[11px] font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer"
+                      className="px-2 py-1 rounded-md border border-[#DBD0BC] bg-white font-inter text-[11px] font-medium text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       Make Cover
                     </button>
@@ -551,8 +630,8 @@ export default function ProductImageManager({
                   <button
                     type="button"
                     onClick={() => handleRemoveItem(item.localId)}
-                    disabled={item.status === 'removing'}
-                    className="ml-auto px-2 py-1 rounded-md border border-[#E8BEB7] bg-[#FCECE9]/70 font-inter text-[11px] font-medium text-[#9A3424] hover:bg-[#FCECE9] cursor-pointer disabled:opacity-50"
+                    disabled={isDisabled || item.status === 'removing'}
+                    className="ml-auto px-2 py-1 rounded-md border border-[#E8BEB7] bg-[#FCECE9]/70 font-inter text-[11px] font-medium text-[#9A3424] hover:bg-[#FCECE9] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     Remove
                   </button>
@@ -574,8 +653,9 @@ export default function ProductImageManager({
               <button
                 key={item.localId}
                 type="button"
+                disabled={isDisabled}
                 onClick={() => handleRestoreAttached(item)}
-                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs text-[#3A332B] hover:bg-[#DBD0BC]/30 cursor-pointer"
+                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-[#DBD0BC] bg-white font-inter text-xs text-[#3A332B] hover:bg-[#DBD0BC]/30 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span>Restore removed image</span>
                 <span aria-hidden="true">↺</span>

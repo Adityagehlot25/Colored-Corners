@@ -1,6 +1,6 @@
 import axios from 'axios';
 
-export const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
+export const BACKEND_URL = import.meta.env?.VITE_BACKEND_URL || 'http://localhost:8080';
 
 function buildAuthHeaders(token) {
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -44,8 +44,10 @@ export function classifySellerApiError(err, fallbackMessage = 'Request failed. P
   }
 
   if (status === 409) {
+    const isStaleConflict =
+      typeof serverMessage === 'string' && /modified since it was loaded/i.test(serverMessage);
     return {
-      kind: 'conflict',
+      kind: isStaleConflict ? 'stale_conflict' : 'conflict',
       status,
       message: serverMessage || 'This operation conflicts with the current persisted state.',
     };

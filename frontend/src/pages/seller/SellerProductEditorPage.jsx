@@ -38,6 +38,7 @@ function createBlankEditorState() {
       stock: '0',
       skuInput: '',
       existingSku: null,
+      isActive: true,
     },
     colors: [],
     sizes: [],
@@ -52,6 +53,7 @@ function createBlankEditorState() {
     removedAttachedItems: [],
     legacyUrls: [],
     legacyGalleryAction: 'none',
+    confirmLegacyReplace: false,
     confirmVariantRemovals: false,
   };
 }
@@ -84,11 +86,15 @@ function SellerProductEditorInner({ id }) {
   });
   const [saveError, setSaveError] = useState({ kind: '', message: '' });
   const [isSaving, setIsSaving] = useState(false);
+  const [uncertainOutcome, setUncertainOutcome] = useState(false);
+  const [showConflictReloadConfirm, setShowConflictReloadConfirm] = useState(false);
 
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState(null);
   const [isCleaningUpLeave, setIsCleaningUpLeave] = useState(false);
 
   const submitLockRef = useRef(false);
+  const saveGenRef = useRef(0);
+  const loadGenRef = useRef(0);
   const allowImmediateLeaveRef = useRef(false);
   const formStateRef = useRef(formState);
 
@@ -105,13 +111,16 @@ function SellerProductEditorInner({ id }) {
         return;
       }
 
+      const reqGen = ++loadGenRef.current;
       setLoadStatus('loading');
       setLoadError('');
       setSaveError({ kind: '', message: '' });
+      setUncertainOutcome(false);
+      setShowConflictReloadConfirm(false);
 
       try {
         const product = await fetchSellerProductById({ token, productId: id, signal });
-        if (token !== localStorage.getItem('token')) return;
+        if (reqGen !== loadGenRef.current || token !== localStorage.getItem('token')) return;
 
         if (product.inventoryMode === 'LEGACY') {
           setInitialProduct(product);
@@ -126,7 +135,13 @@ function SellerProductEditorInner({ id }) {
         setLoadStatus('ready');
       } catch (err) {
         const preliminary = classifySellerApiError(err, 'Failed to load product.');
-        if (preliminary.kind === 'canceled' || token !== localStorage.getItem('token')) return;
+        if (
+          preliminary.kind === 'canceled' ||
+          reqGen !== loadGenRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
         const { handled, classified } = handleSessionFailure(err, 'Failed to load product.', token);
         if (handled) return;
         setLoadStatus('error');
@@ -160,7 +175,7 @@ function SellerProductEditorInner({ id }) {
   const isDirty = (hasEdits || unattachedUploadIds.length > 0) && loadStatus === 'ready';
 
   useEffect(() => {
-    if (!isDirty) return;
+    if (!isDirty && !isSaving) return;
     const handleBeforeUnload = (e) => {
       if (allowImmediateLeaveRef.current) return;
       e.preventDefault();
@@ -168,10 +183,11 @@ function SellerProductEditorInner({ id }) {
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => window.removeEventListener('beforeunload', handleBeforeUnload);
-  }, [isDirty]);
+  }, [isDirty, isSaving]);
 
   const performDiscardAndNavigate = useCallback(
     async (targetPath) => {
+      if (submitLockRef.current || isSaving) return;
       const idsToDiscard = collectUnattachedUploadedIds(formStateRef.current.galleryItems);
       const token = localStorage.getItem('token');
 
@@ -196,18 +212,35 @@ function SellerProductEditorInner({ id }) {
       }
       navigate(targetPath);
     },
-    [navigate]
+    [isSaving, navigate]
+  );
+
+  const navigateWithoutDiscardingUploads = useCallback(
+    (targetPath) => {
+      allowImmediateLeaveRef.current = true;
+      setPendingLeaveTarget(null);
+      refreshInventory?.();
+      navigate(targetPath);
+    },
+    [navigate, refreshInventory]
   );
 
   const attemptNavigate = useCallback(
     (targetPath) => {
+      if (submitLockRef.current || isSaving || isCleaningUpLeave) {
+        toast('Save in progress — please wait before leaving this page.');
+        return true;
+      }
+      if (uncertainOutcome) {
+        return false;
+      }
       if (isDirty && !allowImmediateLeaveRef.current) {
         setPendingLeaveTarget(targetPath);
         return true;
       }
       return false;
     },
-    [isDirty]
+    [isCleaningUpLeave, isDirty, isSaving, uncertainOutcome]
   );
 
   useEffect(() => {
@@ -216,6 +249,14 @@ function SellerProductEditorInner({ id }) {
   }, [attemptNavigate, registerNavigationGuard]);
 
   const handleBackOrCancel = () => {
+    if (submitLockRef.current || isSaving || isCleaningUpLeave) {
+      toast('Save in progress — please wait before leaving this page.');
+      return;
+    }
+    if (uncertainOutcome) {
+      navigateWithoutDiscardingUploads('/seller/products');
+      return;
+    }
     if (!attemptNavigate('/seller/products')) {
       navigate('/seller/products');
     }
@@ -224,6 +265,7 @@ function SellerProductEditorInner({ id }) {
   const patchFormState = useCallback((updater) => {
     setHasEdits(true);
     setSaveError({ kind: '', message: '' });
+    setShowConflictReloadConfirm(false);
     setFormState((prev) => (typeof updater === 'function' ? updater(prev) : { ...prev, ...updater }));
   }, []);
 
@@ -262,7 +304,7 @@ function SellerProductEditorInner({ id }) {
 
   const handleSave = async (e) => {
     e.preventDefault();
-    if (submitLockRef.current || isSaving) return;
+    if (submitLockRef.current || isSaving || uncertainOutcome || isCleaningUpLeave) return;
 
     const validation = validateEditorForm({
       isEditMode,
@@ -286,9 +328,11 @@ function SellerProductEditorInner({ id }) {
       return;
     }
 
+    const saveGen = ++saveGenRef.current;
     submitLockRef.current = true;
     setIsSaving(true);
     setSaveError({ kind: '', message: '' });
+    setShowConflictReloadConfirm(false);
 
     try {
       const savedProduct = isEditMode
@@ -302,12 +346,19 @@ function SellerProductEditorInner({ id }) {
             payload: buildCreateProductPayload(formState),
           });
 
+      if (saveGen !== saveGenRef.current || token !== localStorage.getItem('token')) {
+        return;
+      }
+
       upsertInventoryProduct?.(savedProduct);
       refreshInventory?.();
       allowImmediateLeaveRef.current = true;
       toast.success(isEditMode ? 'Draft product updated!' : 'Draft product created!');
       navigate('/seller/products');
     } catch (err) {
+      if (saveGen !== saveGenRef.current) {
+        return;
+      }
       const { handled, classified } = handleSessionFailure(
         err,
         isEditMode ? 'Failed to save changes.' : 'Failed to create product.',
@@ -318,11 +369,16 @@ function SellerProductEditorInner({ id }) {
         return;
       }
 
+      if (classified.kind === 'uncertain') {
+        setUncertainOutcome(true);
+      }
       setSaveError({ kind: classified.kind, message: classified.message });
       toast.error(classified.message);
     } finally {
-      submitLockRef.current = false;
-      setIsSaving(false);
+      if (saveGen === saveGenRef.current) {
+        submitLockRef.current = false;
+        setIsSaving(false);
+      }
     }
   };
 
@@ -384,6 +440,7 @@ function SellerProductEditorInner({ id }) {
   const hasActiveUploads = formState.galleryItems.some(
     (item) => item.status === 'queued' || item.status === 'uploading' || item.status === 'removing'
   );
+  const isFormDisabled = isSaving || uncertainOutcome || isCleaningUpLeave;
 
   return (
     <div className="space-y-6">
@@ -392,7 +449,8 @@ function SellerProductEditorInner({ id }) {
         <button
           type="button"
           onClick={handleBackOrCancel}
-          className="inline-flex items-center gap-1.5 font-inter text-xs font-medium text-[#5C5140] hover:text-[#3A332B] transition-colors cursor-pointer"
+          disabled={isSaving || isCleaningUpLeave}
+          className="inline-flex items-center gap-1.5 font-inter text-xs font-medium text-[#5C5140] hover:text-[#3A332B] transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <span aria-hidden="true">←</span> Back to My Products
         </button>
@@ -424,6 +482,7 @@ function SellerProductEditorInner({ id }) {
             category={formState.category}
             desc={formState.desc}
             fieldErrors={validationResult.fieldErrors}
+            isDisabled={isFormDisabled}
             onChangeName={(name) => patchFormState({ name })}
             onChangeCategory={(category) => patchFormState({ category })}
             onChangeDesc={(desc) => patchFormState({ desc })}
@@ -431,12 +490,13 @@ function SellerProductEditorInner({ id }) {
 
           <ProductImageManager
             galleryItems={formState.galleryItems}
-            setGalleryItems={(updater) =>
+            setGalleryItems={(updater) => {
+              setSaveError({ kind: '', message: '' });
               setFormState((prev) => ({
                 ...prev,
                 galleryItems: typeof updater === 'function' ? updater(prev.galleryItems) : updater,
-              }))
-            }
+              }));
+            }}
             removedAttachedItems={formState.removedAttachedItems}
             setRemovedAttachedItems={(updater) =>
               patchFormState((prev) => ({
@@ -447,8 +507,19 @@ function SellerProductEditorInner({ id }) {
             }
             legacyUrls={formState.legacyUrls}
             legacyGalleryAction={formState.legacyGalleryAction}
-            setLegacyGalleryAction={(action) => patchFormState({ legacyGalleryAction: action })}
+            setLegacyGalleryAction={(action) =>
+              patchFormState({
+                legacyGalleryAction: action,
+                confirmLegacyReplace: false,
+              })
+            }
+            confirmLegacyReplace={formState.confirmLegacyReplace}
+            onToggleConfirmLegacyReplace={(checked) =>
+              patchFormState({ confirmLegacyReplace: checked })
+            }
+            legacyReplaceError={validationResult.fieldErrors.confirmLegacyReplace}
             galleryError={validationResult.fieldErrors.gallery}
+            isDisabled={isFormDisabled}
             onSessionFailure={handleSessionFailure}
             onAfterGalleryChange={() => setHasEdits(true)}
           />
@@ -465,6 +536,7 @@ function SellerProductEditorInner({ id }) {
             persistedVariants={initialProduct?.variants || []}
             fieldErrors={validationResult.fieldErrors}
             variantErrors={validationResult.variantErrors}
+            isDisabled={isFormDisabled}
             onSwitchMode={(nextMode) =>
               patchFormState((prev) => ({
                 ...prev,
@@ -490,6 +562,7 @@ function SellerProductEditorInner({ id }) {
             details={formState.details}
             fieldErrors={validationResult.fieldErrors}
             preservedUnknownFacetKeys={preservedUnknownFacetKeys}
+            isDisabled={isFormDisabled}
             onChangeDetail={(key, value) =>
               patchFormState((prev) => ({
                 ...prev,
@@ -521,27 +594,86 @@ function SellerProductEditorInner({ id }) {
             {saveError.message && (
               <div
                 role="alert"
-                className="rounded-xl border border-[#E8BEB7] bg-[#FCECE9] p-3 text-xs font-inter text-[#9A3424] space-y-2"
+                className="rounded-xl border border-[#E8BEB7] bg-[#FCECE9] p-3 text-xs font-inter text-[#9A3424] space-y-2.5"
               >
                 <p className="font-medium leading-relaxed">{saveError.message}</p>
 
-                {saveError.kind === 'conflict' && isEditMode && (
-                  <button
-                    type="button"
-                    onClick={() => loadProduct()}
-                    className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer"
-                  >
-                    Reload Latest Product
-                  </button>
+                {saveError.kind === 'stale_conflict' && isEditMode && (
+                  <div className="space-y-2">
+                    {!showConflictReloadConfirm ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isDirty) {
+                            setShowConflictReloadConfirm(true);
+                          } else {
+                            loadProduct();
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer"
+                      >
+                        Reload Latest Product
+                      </button>
+                    ) : (
+                      <div className="rounded-lg border border-[#9A3424]/30 bg-white p-2.5 space-y-2 text-[#3A332B]">
+                        <p className="text-[11px] leading-relaxed">
+                          Reloading the latest saved product will discard your unsaved edits on this page. Continue?
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => loadProduct()}
+                            className="px-2.5 py-1 rounded-md bg-[#9A3424] text-white font-semibold hover:opacity-90 cursor-pointer"
+                          >
+                            Discard Edits & Reload
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowConflictReloadConfirm(false)}
+                            className="px-2.5 py-1 rounded-md border border-[#DBD0BC] bg-white text-[#3A332B] hover:bg-[#FAF4E8] cursor-pointer"
+                          >
+                            Keep Editing
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 )}
 
-                {saveError.kind === 'uncertain' && (
-                  <Link
-                    to="/seller/products"
-                    className="inline-block px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60"
-                  >
-                    Check My Products
-                  </Link>
+                {uncertainOutcome && (
+                  <div className="space-y-2 pt-0.5">
+                    <p className="text-[11px] text-[#3A332B] leading-relaxed">
+                      Submission is locked to prevent duplicate writes until you verify whether your save completed.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => navigateWithoutDiscardingUploads('/seller/products')}
+                        className="px-3 py-1.5 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] font-semibold hover:bg-[#FCECE9]/60 cursor-pointer"
+                      >
+                        Check My Products
+                      </button>
+                      {isEditMode && (
+                        <button
+                          type="button"
+                          onClick={() => loadProduct()}
+                          className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] font-semibold hover:bg-[#FAF4E8] cursor-pointer"
+                        >
+                          Reload Latest Product
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUncertainOutcome(false);
+                          setSaveError({ kind: '', message: '' });
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-[#5C5140] hover:bg-[#FAF4E8] cursor-pointer"
+                      >
+                        Unlock Form
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             )}
@@ -549,25 +681,27 @@ function SellerProductEditorInner({ id }) {
             <div className="space-y-2.5">
               <button
                 type="submit"
-                disabled={isSaving || hasActiveUploads}
+                disabled={isSaving || hasActiveUploads || uncertainOutcome || isCleaningUpLeave}
                 className="w-full px-4 py-3 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-semibold hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
                 {isSaving
                   ? isEditMode
                     ? 'Saving Changes...'
                     : 'Saving Draft...'
-                  : hasActiveUploads
-                    ? 'Waiting for Uploads...'
-                    : isEditMode
-                      ? 'Save Changes'
-                      : 'Save Draft'}
+                  : uncertainOutcome
+                    ? 'Submission Locked — Verify Status Above'
+                    : hasActiveUploads
+                      ? 'Waiting for Uploads...'
+                      : isEditMode
+                        ? 'Save Changes'
+                        : 'Save Draft'}
               </button>
 
               <button
                 type="button"
                 onClick={handleBackOrCancel}
-                disabled={isSaving}
-                className="w-full px-4 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-transparent text-[#3A332B] font-inter text-sm font-medium hover:bg-[#DBD0BC]/30 transition-colors cursor-pointer disabled:opacity-50"
+                disabled={isSaving || isCleaningUpLeave}
+                className="w-full px-4 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-transparent text-[#3A332B] font-inter text-sm font-medium hover:bg-[#DBD0BC]/30 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>

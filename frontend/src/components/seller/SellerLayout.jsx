@@ -173,6 +173,8 @@ export default function SellerLayout() {
 
   const inventoryReqSeqRef = useRef(0);
   const ordersReqSeqRef = useRef(0);
+  const authEpochRef = useRef(0);
+  const bootstrapAbortRef = useRef(null);
   const bootstrappedTokenRef = useRef(null);
   const authStatusRef = useRef(authStatus);
   const navigationGuardRef = useRef(null);
@@ -188,6 +190,16 @@ export default function SellerLayout() {
     setOrders([]);
   }, []);
 
+  const invalidatePendingAuthRequests = useCallback(() => {
+    authEpochRef.current += 1;
+    inventoryReqSeqRef.current += 1;
+    ordersReqSeqRef.current += 1;
+    if (bootstrapAbortRef.current) {
+      bootstrapAbortRef.current.abort();
+      bootstrapAbortRef.current = null;
+    }
+  }, []);
+
   const handleSessionFailure = useCallback(
     (err, fallbackMsg, requestToken = null) => {
       const classified = classifySellerApiError(err, fallbackMsg);
@@ -200,6 +212,7 @@ export default function SellerLayout() {
       }
 
       if (classified.kind === 'unauthenticated') {
+        invalidatePendingAuthRequests();
         localStorage.removeItem('token');
         bootstrappedTokenRef.current = null;
         clearPrivateWorkspaceData();
@@ -207,6 +220,7 @@ export default function SellerLayout() {
         return { handled: true, classified };
       }
       if (classified.kind === 'forbidden') {
+        invalidatePendingAuthRequests();
         bootstrappedTokenRef.current = null;
         clearPrivateWorkspaceData();
         updateAuthState('denied', classified.message);
@@ -214,7 +228,7 @@ export default function SellerLayout() {
       }
       return { handled: false, classified };
     },
-    [clearPrivateWorkspaceData, updateAuthState]
+    [clearPrivateWorkspaceData, invalidatePendingAuthRequests, updateAuthState]
   );
 
   const loadOrders = useCallback(
@@ -222,19 +236,27 @@ export default function SellerLayout() {
       const token = localStorage.getItem('token');
       if (!token) return;
 
+      const epoch = authEpochRef.current;
       const reqId = ++ordersReqSeqRef.current;
       setOrdersStatus('loading');
       setOrdersError('');
 
       try {
         const data = await fetchSellerOrders({ token, signal });
-        if (reqId !== ordersReqSeqRef.current || token !== localStorage.getItem('token')) return;
+        if (
+          epoch !== authEpochRef.current ||
+          reqId !== ordersReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
         setOrders(data);
         setOrdersStatus('ready');
       } catch (err) {
         const preliminary = classifySellerApiError(err, 'Failed to load orders.');
         if (
           preliminary.kind === 'canceled' ||
+          epoch !== authEpochRef.current ||
           reqId !== ordersReqSeqRef.current ||
           token !== localStorage.getItem('token')
         ) {
@@ -253,18 +275,26 @@ export default function SellerLayout() {
     async ({ signal } = {}) => {
       const token = localStorage.getItem('token');
       if (!token) {
+        invalidatePendingAuthRequests();
         bootstrappedTokenRef.current = null;
         updateAuthState('unauthenticated');
         return;
       }
 
+      const epoch = authEpochRef.current;
       const reqId = ++inventoryReqSeqRef.current;
       setInventoryStatus('loading');
       setInventoryError('');
 
       try {
         const data = await fetchSellerInventory({ token, signal });
-        if (reqId !== inventoryReqSeqRef.current || token !== localStorage.getItem('token')) return;
+        if (
+          epoch !== authEpochRef.current ||
+          reqId !== inventoryReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
         bootstrappedTokenRef.current = token;
         setInventory(data);
         setInventoryStatus('ready');
@@ -273,6 +303,7 @@ export default function SellerLayout() {
         const preliminary = classifySellerApiError(err, 'Failed to load inventory.');
         if (
           preliminary.kind === 'canceled' ||
+          epoch !== authEpochRef.current ||
           reqId !== inventoryReqSeqRef.current ||
           token !== localStorage.getItem('token')
         ) {
@@ -284,18 +315,20 @@ export default function SellerLayout() {
         setInventoryError(classified.message);
       }
     },
-    [handleSessionFailure, updateAuthState]
+    [handleSessionFailure, invalidatePendingAuthRequests, updateAuthState]
   );
 
   const verifyAndBootstrap = useCallback(
     async (signal) => {
       const token = localStorage.getItem('token');
       if (!token) {
+        invalidatePendingAuthRequests();
         bootstrappedTokenRef.current = null;
         updateAuthState('unauthenticated');
         return;
       }
 
+      const epoch = authEpochRef.current;
       const reqId = ++inventoryReqSeqRef.current;
       updateAuthState('checking', '');
       setInventoryStatus('loading');
@@ -303,7 +336,13 @@ export default function SellerLayout() {
 
       try {
         const invData = await fetchSellerInventory({ token, signal });
-        if (reqId !== inventoryReqSeqRef.current || token !== localStorage.getItem('token')) return;
+        if (
+          epoch !== authEpochRef.current ||
+          reqId !== inventoryReqSeqRef.current ||
+          token !== localStorage.getItem('token')
+        ) {
+          return;
+        }
         bootstrappedTokenRef.current = token;
         setInventory(invData);
         setInventoryStatus('ready');
@@ -316,6 +355,7 @@ export default function SellerLayout() {
         );
         if (
           preliminary.kind === 'canceled' ||
+          epoch !== authEpochRef.current ||
           reqId !== inventoryReqSeqRef.current ||
           token !== localStorage.getItem('token')
         ) {
@@ -336,12 +376,19 @@ export default function SellerLayout() {
         setInventoryError(classified.message);
       }
     },
-    [clearPrivateWorkspaceData, handleSessionFailure, loadOrders, updateAuthState]
+    [
+      clearPrivateWorkspaceData,
+      handleSessionFailure,
+      invalidatePendingAuthRequests,
+      loadOrders,
+      updateAuthState,
+    ]
   );
 
   useEffect(() => {
     const token = localStorage.getItem('token');
     if (!token) {
+      invalidatePendingAuthRequests();
       bootstrappedTokenRef.current = null;
       navigate(`/signin?redirect=${encodeURIComponent(location.pathname)}`, { replace: true });
       return;
@@ -357,6 +404,7 @@ export default function SellerLayout() {
     }
 
     const controller = new AbortController();
+    bootstrapAbortRef.current = controller;
     const timer = setTimeout(() => {
       verifyAndBootstrap(controller.signal);
     }, 0);
@@ -364,8 +412,11 @@ export default function SellerLayout() {
     return () => {
       clearTimeout(timer);
       controller.abort();
+      if (bootstrapAbortRef.current === controller) {
+        bootstrapAbortRef.current = null;
+      }
     };
-  }, [navigate, location.pathname, verifyAndBootstrap]);
+  }, [navigate, location.pathname, invalidatePendingAuthRequests, verifyAndBootstrap]);
 
   useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -414,6 +465,7 @@ export default function SellerLayout() {
     if (navigationGuardRef.current && navigationGuardRef.current('/signin')) {
       return;
     }
+    invalidatePendingAuthRequests();
     localStorage.removeItem('token');
     bootstrappedTokenRef.current = null;
     clearPrivateWorkspaceData();

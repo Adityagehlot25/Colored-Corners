@@ -335,6 +335,7 @@ export function generateConfigurableMatrix({
         existingSku: persisted.sku || null,
         isActive: persisted.isActive !== false,
         included: true,
+        isPreviouslyExcluded: false,
         selectedForBulk: false,
       };
     }
@@ -350,6 +351,7 @@ export function generateConfigurableMatrix({
       existingSku: null,
       isActive: true,
       included: true,
+      isPreviouslyExcluded: false,
       selectedForBulk: false,
     };
   });
@@ -414,17 +416,18 @@ export function applyBulkStockToSelected(rows, rawStock) {
 
 export function computeEditorVariantSummary({ mode, simple, configurableRows }) {
   if (mode === EDITOR_MODES.SIMPLE) {
+    const isEnabled = simple?.isActive !== false;
     const priceRes = validateDecimalMoneyInput(simple?.price);
     const stockRes = validateWholeStockInput(simple?.stock);
     const stockVal = stockRes.ok ? stockRes.value : 0;
 
     return {
       includedCount: 1,
-      enabledCount: 1,
-      disabledCount: 0,
-      totalAvailableStock: stockVal,
+      enabledCount: isEnabled ? 1 : 0,
+      disabledCount: isEnabled ? 0 : 1,
+      totalAvailableStock: isEnabled ? stockVal : 0,
       priceRangeText: priceRes.ok ? formatInrPrice(priceRes.paise) : '—',
-      allDisabled: false,
+      allDisabled: !isEnabled,
       stockOverflow: false,
     };
   }
@@ -503,18 +506,88 @@ export function hydrateEditorStateFromProduct(product) {
     stock: defaultVariant?.stock !== undefined ? String(defaultVariant.stock) : '0',
     skuInput: defaultVariant?.sku || '',
     existingSku: defaultVariant?.sku || null,
+    isActive: defaultVariant ? defaultVariant.isActive !== false : true,
   };
 
-  const colorList = [];
-  const sizeList = [];
-  const configurableRows = [];
+  const rawColorList = [];
+  const rawSizeList = [];
+  const persistedByKey = new Map();
 
   if (mode === EDITOR_MODES.CONFIGURABLE) {
     for (const v of variants) {
-      if (v.attributes?.color) colorList.push(v.attributes.color);
-      if (v.attributes?.size) sizeList.push(v.attributes.size);
+      if (v.attributes?.color) rawColorList.push(v.attributes.color);
+      if (v.attributes?.size) rawSizeList.push(v.attributes.size);
+      persistedByKey.set(buildCombinationKey(v.attributes), v);
+    }
+  }
 
+  const normColors = normalizeOptionList(rawColorList);
+  const normSizes = normalizeOptionList(rawSizeList);
+  let configurableRows = [];
+
+  if (mode === EDITOR_MODES.CONFIGURABLE) {
+    // Reconstruct the full sparse matrix from saved option axes so previously excluded
+    // combinations stay explicitly excluded (`included: false`) across later edits/regenerations.
+    const combos = [];
+    if (normColors.length > 0 && normSizes.length > 0) {
+      for (const color of normColors) {
+        for (const size of normSizes) {
+          combos.push({ color, size });
+        }
+      }
+    } else if (normColors.length > 0) {
+      for (const color of normColors) {
+        combos.push({ color });
+      }
+    } else if (normSizes.length > 0) {
+      for (const size of normSizes) {
+        combos.push({ size });
+      }
+    }
+
+    const seenKeys = new Set();
+    if (combos.length > 0 && combos.length <= MAX_VARIANTS_PER_PRODUCT) {
+      for (const attributes of combos) {
+        const combinationKey = buildCombinationKey(attributes);
+        seenKeys.add(combinationKey);
+        const persisted = persistedByKey.get(combinationKey);
+        if (persisted) {
+          configurableRows.push({
+            localKey: combinationKey,
+            id: persisted.id,
+            attributes: persisted.attributes || attributes,
+            combinationKey,
+            price: persisted.price !== undefined ? String(persisted.price) : '',
+            stock: persisted.stock !== undefined ? String(persisted.stock) : '0',
+            skuInput: persisted.sku || '',
+            existingSku: persisted.sku || null,
+            isActive: persisted.isActive !== false,
+            included: true,
+            isPreviouslyExcluded: false,
+            selectedForBulk: false,
+          });
+        } else {
+          configurableRows.push({
+            localKey: combinationKey,
+            id: null,
+            attributes,
+            combinationKey,
+            price: '',
+            stock: '0',
+            skuInput: '',
+            existingSku: null,
+            isActive: true,
+            included: false,
+            isPreviouslyExcluded: true,
+            selectedForBulk: false,
+          });
+        }
+      }
+    }
+
+    for (const v of variants) {
       const combinationKey = buildCombinationKey(v.attributes);
+      if (seenKeys.has(combinationKey)) continue;
       configurableRows.push({
         localKey: combinationKey,
         id: v.id,
@@ -526,6 +599,7 @@ export function hydrateEditorStateFromProduct(product) {
         existingSku: v.sku || null,
         isActive: v.isActive !== false,
         included: true,
+        isPreviouslyExcluded: false,
         selectedForBulk: false,
       });
     }
@@ -571,16 +645,22 @@ export function hydrateEditorStateFromProduct(product) {
     desc: product?.desc || '',
     mode,
     simple,
-    colors: normalizeOptionList(colorList),
-    sizes: normalizeOptionList(sizeList),
+    colors: normColors,
+    sizes: normSizes,
     configurableRows,
     details,
     galleryItems,
     removedAttachedItems: [],
     legacyUrls,
     legacyGalleryAction: legacyUrls.length > 0 ? 'keep' : 'none',
+    confirmLegacyReplace: false,
     confirmVariantRemovals: false,
   };
+}
+
+export function getRetainedLegacyCount({ legacyUrls = [], legacyGalleryAction = 'none' } = {}) {
+  if (!Array.isArray(legacyUrls) || legacyUrls.length === 0) return 0;
+  return legacyGalleryAction === 'keep' ? legacyUrls.length : 0;
 }
 
 export function validateEditorForm({
@@ -618,10 +698,16 @@ export function validateEditorForm({
     }
   }
 
-  // Gallery upload completeness & limits
+  // Gallery upload completeness & combined limits
   const galleryItems = Array.isArray(state.galleryItems) ? state.galleryItems : [];
-  if (galleryItems.length > MAX_IMAGES_PER_PRODUCT) {
-    fieldErrors.gallery = `A product cannot exceed ${MAX_IMAGES_PER_PRODUCT} images.`;
+  const retainedLegacyCount = getRetainedLegacyCount({
+    legacyUrls: state.legacyUrls,
+    legacyGalleryAction: state.legacyGalleryAction,
+  });
+  const totalCombinedImages = galleryItems.length + retainedLegacyCount;
+
+  if (totalCombinedImages > MAX_IMAGES_PER_PRODUCT) {
+    fieldErrors.gallery = `Total product gallery cannot exceed ${MAX_IMAGES_PER_PRODUCT} images (including ${retainedLegacyCount} retained legacy image URL${retainedLegacyCount === 1 ? '' : 's'}).`;
   } else if (galleryItems.some((item) => item.status === 'queued' || item.status === 'uploading' || item.status === 'removing')) {
     fieldErrors.gallery = 'Wait for active image operations to finish before saving.';
   } else if (galleryItems.some((item) => item.status === 'failed')) {
@@ -630,7 +716,6 @@ export function validateEditorForm({
 
   if (
     isEditMode &&
-    initialProduct?.imageMode === 'LEGACY' &&
     Array.isArray(state.legacyUrls) &&
     state.legacyUrls.length > 0
   ) {
@@ -640,12 +725,8 @@ export function validateEditorForm({
     if (hasManagedAssets && !['keep', 'replace'].includes(state.legacyGalleryAction)) {
       fieldErrors.gallery = 'Choose whether to keep or replace existing legacy image URLs.';
     }
-    if (
-      hasManagedAssets &&
-      state.legacyGalleryAction === 'keep' &&
-      galleryItems.filter((i) => i.assetId).length + state.legacyUrls.length > MAX_IMAGES_PER_PRODUCT
-    ) {
-      fieldErrors.gallery = `Combined managed and legacy images cannot exceed ${MAX_IMAGES_PER_PRODUCT}.`;
+    if (state.legacyGalleryAction === 'replace' && !state.confirmLegacyReplace) {
+      fieldErrors.confirmLegacyReplace = `Confirm replacing all ${state.legacyUrls.length} existing legacy image URL${state.legacyUrls.length === 1 ? '' : 's'} before saving.`;
     }
   }
 
@@ -790,11 +871,27 @@ export function buildCreateProductPayload(state) {
   }
 
   if (state.mode === EDITOR_MODES.SIMPLE) {
-    payload.price = validateDecimalMoneyInput(state.simple.price).formatted;
-    payload.stock = validateWholeStockInput(state.simple.stock).value;
+    const formattedPrice = validateDecimalMoneyInput(state.simple.price).formatted;
+    const stockVal = validateWholeStockInput(state.simple.stock).value;
     const skuRes = validateCustomSkuInput(state.simple.skuInput);
-    if (skuRes.ok && skuRes.value) {
-      payload.sku = skuRes.value;
+
+    if (state.simple.isActive === false) {
+      const variantEntry = {
+        attributes: {},
+        price: formattedPrice,
+        stock: stockVal,
+        isActive: false,
+      };
+      if (skuRes.ok && skuRes.value) {
+        variantEntry.sku = skuRes.value;
+      }
+      payload.variants = [variantEntry];
+    } else {
+      payload.price = formattedPrice;
+      payload.stock = stockVal;
+      if (skuRes.ok && skuRes.value) {
+        payload.sku = skuRes.value;
+      }
     }
   } else {
     payload.variants = state.configurableRows
@@ -893,7 +990,7 @@ export function buildUpdateProductPayload({ initialProduct, state }) {
         id: state.simple.id,
         price,
         stock,
-        isActive: true,
+        isActive: state.simple.isActive !== false,
       };
       if (skuRes.ok && skuRes.value && skuRes.value !== state.simple.existingSku) {
         patch.sku = skuRes.value;
@@ -904,7 +1001,7 @@ export function buildUpdateProductPayload({ initialProduct, state }) {
         attributes: {},
         price,
         stock,
-        isActive: true,
+        isActive: state.simple.isActive !== false,
       };
       if (skuRes.ok && skuRes.value) {
         addition.sku = skuRes.value;
