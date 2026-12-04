@@ -9,6 +9,8 @@ process.env.DATABASE_URL = TEST_DATABASE_URL;
 process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-only-jwt-secret-key-do-not-use-in-prod';
 process.env.RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || 'rzp_test_dummy_key';
 process.env.RAZORPAY_KEY_SECRET = process.env.RAZORPAY_KEY_SECRET || 'rzp_test_dummy_secret';
+process.env.RAZORPAY_WEBHOOK_SECRET =
+  process.env.RAZORPAY_WEBHOOK_SECRET || 'rzp_test_webhook_secret_dummy';
 process.env.FRONTEND_URL = 'http://localhost:5173';
 process.env.PRODUCT_REVIEWS_ENABLED = 'false';
 process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
@@ -17,15 +19,86 @@ process.env.CLOUDINARY_API_SECRET = 'test-cloudinary-secret-xyz-never-expose';
 process.env.CLOUDINARY_FOLDER_ROOT = 'coloured-corners';
 process.env.CLOUDINARY_ENV_NAMESPACE = 'test';
 
-// Stub external Razorpay, email, and Cloudinary storage services before loading controllers/server
-const paymentServicePath = require.resolve('../../src/services/paymentService');
+// Stub external Razorpay gateway, email, and Cloudinary storage services before loading controllers/server
+const gatewayPath = require.resolve('../../src/services/razorpayGateway');
+const realGateway = require('../../src/services/razorpayGateway');
 const sendEmailPath = require.resolve('../../src/utils/sendEmail');
 const storageServicePath = require.resolve('../../src/services/cloudinaryStorageService');
 const realStorageService = require('../../src/services/cloudinaryStorageService');
 
 const emailLog = [];
 let customSendEmailHandler = null;
-let rzpCounter = 1;
+
+const razorpayMockState = {
+  orders: new Map(),
+  payments: new Map(),
+  orderPayments: new Map(),
+  createOrderCalls: [],
+  fetchPaymentsCalls: [],
+  overrides: {},
+  orderCounter: 1,
+  paymentCounter: 1,
+};
+
+function setRazorpayOverrides(overrides = {}) {
+  razorpayMockState.overrides = { ...overrides };
+}
+
+function resetRazorpayMock() {
+  razorpayMockState.orders.clear();
+  razorpayMockState.payments.clear();
+  razorpayMockState.orderPayments.clear();
+  razorpayMockState.createOrderCalls = [];
+  razorpayMockState.fetchPaymentsCalls = [];
+  razorpayMockState.overrides = {};
+  razorpayMockState.orderCounter = 1;
+  razorpayMockState.paymentCounter = 1;
+}
+
+function seedMockRzpPayment({
+  rzpOrderId,
+  rzpPaymentId,
+  amountPaise,
+  currency = 'INR',
+  status = 'captured',
+  captured = status === 'captured',
+  errorCode = null,
+  errorDescription = null,
+  method = 'upi',
+}) {
+  const existingOrder = razorpayMockState.orders.get(rzpOrderId);
+  const resolvedAmount =
+    Number.isInteger(amountPaise) ? amountPaise : existingOrder?.amount || 0;
+  const id = rzpPaymentId || `pay_test_${razorpayMockState.paymentCounter++}`;
+
+  const paymentObj = {
+    id,
+    entity: 'payment',
+    amount: resolvedAmount,
+    currency,
+    status,
+    order_id: rzpOrderId,
+    method,
+    captured,
+    error_code: errorCode,
+    error_description: errorDescription,
+    created_at: Math.floor(Date.now() / 1000),
+  };
+
+  razorpayMockState.payments.set(id, paymentObj);
+  const existingIds = razorpayMockState.orderPayments.get(rzpOrderId) || [];
+  if (!existingIds.includes(id)) {
+    razorpayMockState.orderPayments.set(rzpOrderId, [...existingIds, id]);
+  }
+
+  if (existingOrder && (status === 'captured' || captured === true)) {
+    existingOrder.status = 'paid';
+    existingOrder.amount_paid = (existingOrder.amount_paid || 0) + resolvedAmount;
+    existingOrder.amount_due = Math.max(0, existingOrder.amount - existingOrder.amount_paid);
+  }
+
+  return paymentObj;
+}
 
 const storageMockState = {
   uploadCalls: [],
@@ -51,17 +124,122 @@ function resetStorageMock() {
   storageMockState.overrides = {};
 }
 
-require.cache[paymentServicePath] = {
-  id: paymentServicePath,
-  filename: paymentServicePath,
+require.cache[gatewayPath] = {
+  id: gatewayPath,
+  filename: gatewayPath,
   loaded: true,
   exports: {
-    createRzpOrder: async (amount, receiptId) => ({
-      id: `order_test_${rzpCounter++}`,
-      amount: Math.round(amount * 100),
-      currency: 'INR',
-      receipt: receiptId,
-    }),
+    ProviderGatewayError: realGateway.ProviderGatewayError,
+    normalizeRazorpaySdkError: realGateway.normalizeRazorpaySdkError,
+    ordersCreate: async (options, creds) => {
+      try {
+        razorpayMockState.createOrderCalls.push({ options, creds });
+        if (razorpayMockState.overrides.ordersCreate) {
+          return await razorpayMockState.overrides.ordersCreate(
+            options,
+            creds,
+            razorpayMockState
+          );
+        }
+        const id = `order_test_${razorpayMockState.orderCounter++}`;
+        const orderObj = {
+          id,
+          entity: 'order',
+          amount: options.amount,
+          amount_paid: 0,
+          amount_due: options.amount,
+          currency: options.currency || 'INR',
+          receipt: options.receipt,
+          status: 'created',
+          notes: options.notes || {},
+          created_at: Math.floor(Date.now() / 1000),
+        };
+        razorpayMockState.orders.set(id, orderObj);
+        return orderObj;
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
+    ordersAllByReceipt: async (receipt, creds) => {
+      try {
+        if (razorpayMockState.overrides.ordersAllByReceipt) {
+          return await razorpayMockState.overrides.ordersAllByReceipt(
+            receipt,
+            creds,
+            razorpayMockState
+          );
+        }
+        const items = Array.from(razorpayMockState.orders.values()).filter(
+          (o) => o.receipt === receipt
+        );
+        return { entity: 'collection', count: items.length, items };
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
+    ordersFetch: async (rzpOrderId, creds) => {
+      try {
+        if (razorpayMockState.overrides.ordersFetch) {
+          return await razorpayMockState.overrides.ordersFetch(
+            rzpOrderId,
+            creds,
+            razorpayMockState
+          );
+        }
+        const found = razorpayMockState.orders.get(rzpOrderId);
+        if (!found) {
+          throw new realGateway.ProviderGatewayError('The id provided does not exist', {
+            statusCode: 400,
+            code: 'BAD_REQUEST_ERROR',
+            isUncertain: false,
+            isDefinitiveClientError: true,
+          });
+        }
+        return found;
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
+    ordersFetchPayments: async (rzpOrderId, creds) => {
+      try {
+        if (razorpayMockState.overrides.ordersFetchPayments) {
+          return await razorpayMockState.overrides.ordersFetchPayments(
+            rzpOrderId,
+            creds,
+            razorpayMockState
+          );
+        }
+        const ids = razorpayMockState.orderPayments.get(rzpOrderId) || [];
+        const items = ids.map((id) => razorpayMockState.payments.get(id)).filter(Boolean);
+        return { entity: 'collection', count: items.length, items };
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
+    paymentsFetch: async (rzpPaymentId, creds) => {
+      try {
+        razorpayMockState.fetchPaymentsCalls.push({ rzpPaymentId, creds });
+        if (razorpayMockState.overrides.paymentsFetch) {
+          return await razorpayMockState.overrides.paymentsFetch(
+            rzpPaymentId,
+            creds,
+            razorpayMockState
+          );
+        }
+        const found = razorpayMockState.payments.get(rzpPaymentId);
+        if (!found) {
+          throw new realGateway.ProviderGatewayError('The id provided does not exist', {
+            statusCode: 400,
+            code: 'BAD_REQUEST_ERROR',
+            isUncertain: false,
+            isDefinitiveClientError: true,
+          });
+        }
+        return found;
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
   },
 };
 
@@ -147,6 +325,7 @@ const { sequelize, User, Product } = require('../../src/models');
 const { runMigrations } = require('../../src/migrations/migrator');
 const { generateToken } = require('../../src/utils/jwt');
 const { app } = require('../../server');
+const { flushPendingOrderNotifications } = require('../../src/services/orderNotificationService');
 
 const FORBIDDEN_NON_TEST_DATABASES = new Set([
   'colored_corners_dev_v2',
@@ -210,11 +389,16 @@ async function ensureTestSchema() {
 async function resetTestData() {
   assertIsolatedTestDatabase();
   await verifyLiveIsolatedDatabaseConnection();
+  await flushPendingOrderNotifications();
   emailLog.length = 0;
   customSendEmailHandler = null;
   resetStorageMock();
+  resetRazorpayMock();
   await sequelize.query(`
     TRUNCATE TABLE
+      "payment_resolutions",
+      "webhook_events",
+      "payment_attempts",
       "inventory_reservations",
       "reviews",
       "cart_items",
@@ -335,6 +519,10 @@ module.exports = {
   sequelize,
   emailLog,
   setSendEmailHandler,
+  razorpayMockState,
+  seedMockRzpPayment,
+  setRazorpayOverrides,
+  resetRazorpayMock,
   storageMockState,
   setStorageServiceOverrides,
   resetStorageMock,

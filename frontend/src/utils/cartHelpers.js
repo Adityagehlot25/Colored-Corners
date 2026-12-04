@@ -1,3 +1,44 @@
+export const FIXED_SHIPPING_PAISE = 5000;
+
+export const INDIAN_STATES_AND_UTS = Object.freeze([
+  'Andhra Pradesh',
+  'Arunachal Pradesh',
+  'Assam',
+  'Bihar',
+  'Chhattisgarh',
+  'Goa',
+  'Gujarat',
+  'Haryana',
+  'Himachal Pradesh',
+  'Jharkhand',
+  'Karnataka',
+  'Kerala',
+  'Madhya Pradesh',
+  'Maharashtra',
+  'Manipur',
+  'Meghalaya',
+  'Mizoram',
+  'Nagaland',
+  'Odisha',
+  'Punjab',
+  'Rajasthan',
+  'Sikkim',
+  'Tamil Nadu',
+  'Telangana',
+  'Tripura',
+  'Uttar Pradesh',
+  'Uttarakhand',
+  'West Bengal',
+  'Andaman and Nicobar Islands',
+  'Chandigarh',
+  'Dadra and Nagar Haveli and Daman and Diu',
+  'Delhi',
+  'Jammu and Kashmir',
+  'Ladakh',
+  'Lakshadweep',
+  'Puducherry',
+]);
+
 export function priceToPaise(value) {
   if (value === null || value === undefined || value === '' || typeof value === 'boolean') {
     return 0;
@@ -124,6 +165,194 @@ export function calculateCartTotalsPaise(cartItems) {
   };
 }
 
+export function buildCheckoutQuoteFromCart(cartItems, shippingPaise = FIXED_SHIPPING_PAISE) {
+  const items = Array.isArray(cartItems) ? cartItems : [];
+  const summary = calculateCartTotalsPaise(items);
+  const safeShippingPaise =
+    items.length > 0 && Number.isInteger(shippingPaise) && shippingPaise >= 0
+      ? shippingPaise
+      : 0;
+  const totalPaise = summary.subtotalPaise + safeShippingPaise;
+
+  const lines = items
+    .filter((item) => item && (item.productId || item.product?.id))
+    .map((item) => ({
+      cartItemId: item.cartItemId || null,
+      productId: item.productId || item.product?.id,
+      variantId: item.variantId ?? null,
+      quantity: Number(item.qty ?? item.quantity ?? 0),
+      unitPricePaise: Number.isInteger(item.unitPricePaise)
+        ? item.unitPricePaise
+        : priceToPaise(item.unitPrice ?? item.product?.price),
+    }));
+
+  return {
+    subtotalPaise: summary.subtotalPaise,
+    shippingPaise: safeShippingPaise,
+    totalPaise,
+    subtotalFormatted: formatPaiseToInr(summary.subtotalPaise),
+    shippingFormatted: formatPaiseToInr(safeShippingPaise),
+    totalFormatted: formatPaiseToInr(totalPaise),
+    totalItems: summary.totalItems,
+    hasUnavailableItems: summary.hasUnavailableItems,
+    expectedQuote: {
+      subtotalPaise: summary.subtotalPaise,
+      shippingPaise: safeShippingPaise,
+      totalPaise,
+      lines,
+    },
+  };
+}
+
+export function sanitizeShippingAddressInput(rawAddress = {}) {
+  const collapse = (val) =>
+    typeof val === 'string' ? val.trim().replace(/\s+/g, ' ') : '';
+
+  return {
+    recipientName: collapse(rawAddress.recipientName),
+    phone: typeof rawAddress.phone === 'string' ? rawAddress.phone.replace(/\s+/g, '') : '',
+    flat: collapse(rawAddress.flat),
+    building: collapse(rawAddress.building),
+    line2: collapse(rawAddress.line2),
+    pin: typeof rawAddress.pin === 'string' ? rawAddress.pin.trim() : '',
+    city: collapse(rawAddress.city),
+    state: collapse(rawAddress.state),
+    country: 'India',
+  };
+}
+
+export function validateShippingAddressForm(rawAddress = {}) {
+  const addr = sanitizeShippingAddressInput(rawAddress);
+  const errors = {};
+
+  if (!addr.recipientName || addr.recipientName.length < 2 || addr.recipientName.length > 100) {
+    errors.recipientName = 'Enter recipient full name (2–100 characters).';
+  }
+  if (!/^[6-9]\d{9}$/.test(addr.phone)) {
+    errors.phone = 'Enter a valid 10-digit Indian mobile number.';
+  }
+  if (!addr.flat || addr.flat.length > 60) {
+    errors.flat = 'Enter flat, house, or floor number.';
+  }
+  if (!addr.building || addr.building.length < 2 || addr.building.length > 150) {
+    errors.building = 'Enter building, house name, or street (2–150 characters).';
+  }
+  if (addr.line2.length > 150) {
+    errors.line2 = 'Landmark/area must be 150 characters or fewer.';
+  }
+  if (!/^[1-9]\d{5}$/.test(addr.pin)) {
+    errors.pin = 'Enter a valid 6-digit Indian PIN code.';
+  }
+  if (!addr.city || addr.city.length < 2 || addr.city.length > 80) {
+    errors.city = 'Enter city or town name.';
+  }
+  if (!addr.state || !INDIAN_STATES_AND_UTS.includes(addr.state)) {
+    errors.state = 'Select an Indian state or union territory.';
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors,
+    sanitized: addr,
+  };
+}
+
+export function classifyOrderStatusResult(orderStatusData) {
+  if (!orderStatusData || typeof orderStatusData !== 'object') {
+    return {
+      kind: 'unknown',
+      isConfirmed: false,
+      title: 'Order status unavailable',
+      description: 'We could not confirm this order status right now.',
+    };
+  }
+
+  const { status, paymentState, manualResolution } = orderStatusData;
+
+  if (
+    paymentState === 'FINALIZED' ||
+    (paymentState === null && ['PAID', 'PROCESSING', 'SHIPPED', 'DELIVERED'].includes(status))
+  ) {
+    return {
+      kind: 'confirmed',
+      isConfirmed: true,
+      title: 'Your order has been successfully placed',
+      description: 'Payment confirmed and your items are reserved for fulfillment.',
+    };
+  }
+
+  if (paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
+    return {
+      kind: 'manual_resolution',
+      isConfirmed: false,
+      title: 'Payment received; order requires assistance',
+      description:
+        manualResolution?.userMessage ||
+        'Payment received; order requires assistance. Contact customer support for resolution.',
+    };
+  }
+
+  if (paymentState === 'EXTERNALLY_RESOLVED') {
+    return {
+      kind: 'externally_resolved',
+      isConfirmed: false,
+      title: 'Payment externally resolved',
+      description:
+        manualResolution?.userMessage ||
+        'An external refund or resolution has been verified for this payment.',
+    };
+  }
+
+  if (paymentState === 'EXPIRED') {
+    return {
+      kind: 'expired',
+      isConfirmed: false,
+      title: 'Checkout reservation expired',
+      description:
+        'Your 15-minute checkout reservation expired before payment completed. Available items remain in your basket.',
+    };
+  }
+
+  if (paymentState === 'AUTHORIZED' || paymentState === 'CAPTURED_PENDING_FINALIZATION') {
+    return {
+      kind: 'verification_pending',
+      isConfirmed: false,
+      title: 'Payment verification pending',
+      description:
+        'Your payment is awaiting final confirmation from the payment gateway. Please refresh status shortly before retrying.',
+    };
+  }
+
+  if (
+    paymentState === 'INITIATED' ||
+    paymentState === 'PROVIDER_ORDER_UNCERTAIN' ||
+    paymentState === 'AWAITING_PAYMENT'
+  ) {
+    return {
+      kind: 'awaiting_payment',
+      isConfirmed: false,
+      title: 'Payment awaiting completion',
+      description: 'Your checkout order is still awaiting completed payment.',
+    };
+  }
+
+  if (status === 'CANCELLED' || paymentState === 'CANCELLED') {
+    return {
+      kind: 'cancelled',
+      isConfirmed: false,
+      title: 'Order cancelled',
+      description: 'This checkout order was cancelled before completion.',
+    };
+  }
+
+  return {
+    kind: 'verification_pending',
+    isConfirmed: false,
+    title: 'Payment verification pending',
+    description: 'Checking the latest order confirmation status.',
+  };
+}
+
 export function shouldApplyAsyncCartResponse({
   requestEpoch,
   currentEpoch,
@@ -139,10 +368,6 @@ export function shouldApplyAsyncCartResponse({
   );
 }
 
-/**
- * Finds the matching cart line for a specific purchasable identity
- * (either a variantId for VARIANT products, or variantId === null for LEGACY products).
- */
 export function findCartLineForTarget(cartItems, { productId, variantId = null } = {}) {
   if (!Array.isArray(cartItems) || !productId) return null;
   const targetPid = String(productId);
@@ -163,11 +388,6 @@ export function findCartLineForTarget(cartItems, { productId, variantId = null }
   );
 }
 
-/**
- * Pure per-line mutation coalescer for rapid quantity changes.
- * Guarantees at most one in-flight request per cartItemId and replays only the
- * latest intended quantity once the active request finishes.
- */
 export function createLineMutationCoordinator() {
   const states = new Map();
 

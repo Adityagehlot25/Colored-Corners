@@ -16,12 +16,21 @@ const { globalLimiter } = require('./src/middlewares/rateLimiter');
 const cartRoutes = require('./src/routes/cartRoutes');
 const adminRoutes = require('./src/routes/adminRoutes');
 const reviewRoutes = require('./src/routes/reviewRoutes');
+const webhookController = require('./src/controllers/webhookController');
+const { startReconciliationWorker } = require('./src/services/reconcileWorker');
 
 const app = express();
 
 // --- SECURITY & BODY PARSERS ---
 app.use(helmet());
 app.use(cors());
+
+// Mount Razorpay webhook BEFORE express.json() so HMAC verification runs on exact raw request bytes
+app.post(
+  '/payments/webhook',
+  express.raw({ type: 'application/json', limit: '256kb' }),
+  webhookController.handleRazorpayWebhook
+);
 
 // Parses incoming JSON payloads with bounded size limit
 app.use(express.json({ limit: '100kb' }));
@@ -82,6 +91,7 @@ const startServer = async () => {
 
     const server = app.listen(PORT, () => {
       console.log(`🚀 Server locked and loaded on http://localhost:${PORT}`);
+      startReconciliationWorker();
     });
 
     server.on('error', (err) => {

@@ -24,7 +24,6 @@ export default function CartSidebar() {
   const summary = cartSummary || calculateCartTotalsPaise(cart);
   const totalItems = summary.totalItems;
   const hasUnavailableItems = summary.hasUnavailableItems;
-  const hasVariantItems = summary.hasVariantItems;
 
   // Close on Escape key press
   useEffect(() => {
@@ -275,19 +274,13 @@ export default function CartSidebar() {
                 {summary.subtotalFormatted}
               </span>
             </div>
-            <p className="text-[11px] text-[#5C5140]/60 -mt-1">
-              Shipping &amp; taxes calculated at checkout.
+            <p className="text-[11px] text-[#5C5140]/70 -mt-1">
+              ₹50 flat shipping calculated at checkout.
             </p>
 
             {hasUnavailableItems && (
               <div className="text-[12px] text-[#9A3424] bg-[#9A3424]/10 border border-[#9A3424]/20 rounded-lg px-3 py-2">
                 Please remove or adjust unavailable items in your basket before proceeding to checkout.
-              </div>
-            )}
-
-            {!hasUnavailableItems && hasVariantItems && (
-              <div className="text-[12px] text-[#5C5140] bg-[#FAF4E8] border border-[#DBD0BC] rounded-lg px-3 py-2">
-                Variant checkout is currently disabled in preview mode until payment integration (Phase 4C).
               </div>
             )}
 

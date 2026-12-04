@@ -487,7 +487,7 @@ describe('Phase 4B Integration: Variant Cart API, Concurrency, Auth/Guest Merge 
     assert.equal(intactUser.data.items.find((i) => i.variantId === vRose.id).quantity, 1);
   });
 
-  it('blocks variant and mixed variant/legacy checkout requests atomically before Order or Razorpay creation while preserving legacy checkout', async () => {
+  it('supports Phase 4C persisted mixed variant+legacy checkout with HELD reservations when storefront flag is true, and blocks variant checkout when disabled', async () => {
     const legacy = await createLegacyProduct({
       sellerId: seller.user.id,
       status: 'ACTIVE',
@@ -501,6 +501,7 @@ describe('Phase 4B Integration: Variant Cart API, Concurrency, Auth/Guest Merge 
     await Product.update({ status: 'ACTIVE' }, { where: { id: variantProd.id } });
 
     const addr = {
+      recipientName: 'Customer A',
       flat: '10',
       building: 'Rose Villa',
       city: 'Pune',
@@ -509,54 +510,69 @@ describe('Phase 4B Integration: Variant Cart API, Concurrency, Auth/Guest Merge 
       phone: '9876543210',
     };
 
-    // 1. Variant-bearing checkout rejected before creating Order
-    const variantCheckout = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
+    // Build persisted mixed basket in DB via /cart/add
+    assert.equal(
+      (
+        await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: customerA.token,
+          body: { productId: legacy.id, quantity: 1 },
+        })
+      ).status,
+      200
+    );
+    assert.equal(
+      (
+        await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: customerA.token,
+          body: { productId: variantProd.id, variantId: variantProd.variants[0].id, quantity: 1 },
+        })
+      ).status,
+      200
+    );
+
+    // 1. Client-supplied cartItems payload is rejected (server reads persisted basket only)
+    const tamperedPayload = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
       token: customerA.token,
       body: {
-        cartItems: [
-          {
-            product: { id: variantProd.id, name: variantProd.name, inventoryMode: 'VARIANT' },
-            variantId: variantProd.variants[0].id,
-            qty: 1,
-          },
-        ],
+        idempotencyKey: crypto.randomUUID(),
+        cartItems: [{ product: { id: legacy.id, name: legacy.name }, qty: 1 }],
         shippingAddress: addr,
       },
     });
-    assert.equal(variantCheckout.status, 409);
+    assert.equal(tamperedPayload.status, 400);
+    assert.equal(await Order.count(), 0);
+
+    // 2. When VARIANT_STOREFRONT_ENABLED is false, variant-bearing persisted basket is blocked before creating Order
+    process.env.VARIANT_STOREFRONT_ENABLED = 'false';
+    const disabledVariantCheckout = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
+      token: customerA.token,
+      body: {
+        idempotencyKey: crypto.randomUUID(),
+        shippingAddress: addr,
+      },
+    });
+    assert.equal(disabledVariantCheckout.status, 409);
     assert.equal(await Order.count(), 0);
     assert.equal(await OrderItem.count(), 0);
 
-    // 2. Mixed legacy + variant basket rejected atomically (zero partial orders)
+    // 3. When VARIANT_STOREFRONT_ENABLED is true, persisted mixed basket creates Order + 2 OrderItems + 2 HELD reservations + ₹50 shipping
+    process.env.VARIANT_STOREFRONT_ENABLED = 'true';
     const mixedCheckout = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
       token: customerA.token,
       body: {
-        cartItems: [
-          { product: { id: legacy.id, name: legacy.name }, qty: 1 },
-          {
-            product: { id: variantProd.id, name: variantProd.name },
-            variantId: variantProd.variants[0].id,
-            qty: 1,
-          },
-        ],
+        idempotencyKey: crypto.randomUUID(),
         shippingAddress: addr,
       },
     });
-    assert.equal(mixedCheckout.status, 409);
-    assert.equal(await Order.count(), 0);
-    assert.equal(await OrderItem.count(), 0);
-
-    // 3. Legitimate legacy-only checkout still works
-    const legacyCheckout = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
-      token: customerA.token,
-      body: {
-        cartItems: [{ product: { id: legacy.id, name: legacy.name }, qty: 2 }],
-        shippingAddress: addr,
-      },
-    });
-    assert.equal(legacyCheckout.status, 200);
-    assert.equal(legacyCheckout.data.amount, 70000);
+    assert.equal(mixedCheckout.status, 200);
+    // ₹350 + ₹750 + ₹50 fixed shipping = ₹1150 (115000 paise)
+    assert.equal(mixedCheckout.data.amount, 115000);
     assert.equal(await Order.count(), 1);
-    assert.equal(await InventoryReservation.count(), 0);
+    assert.equal(await OrderItem.count(), 2);
+    const held = await InventoryReservation.findAll({
+      where: { orderId: mixedCheckout.data.orderId },
+    });
+    assert.equal(held.length, 2);
+    assert.equal(held.every((r) => r.state === 'HELD'), true);
   });
 });

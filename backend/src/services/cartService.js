@@ -425,6 +425,18 @@ async function addItemToCart({ identity, productId, variantId = null, quantity }
     const dbNow = await getDbNow(transaction);
     const cart = await findOrCreateCartLocked({ userId, guestId, transaction, now: dbNow });
 
+    // Lock CartItem before Product -> ProductVariant to preserve global lock DAG:
+    // User -> Order -> Cart -> CartItem -> Product -> ProductVariant -> InventoryReservation
+    const existingItem = await CartItem.findOne({
+      where: {
+        cartId: cart.id,
+        productId,
+        variantId: normalizedVariantId,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
     // Lock Product -> ProductVariant in global hierarchy order
     const product = await Product.findByPk(productId, {
       transaction,
@@ -484,16 +496,6 @@ async function addItemToCart({ identity, productId, variantId = null, quantity }
       : heldMap.byLegacyProductId.get(product.id) || 0;
     const availableStock = Math.max(0, physicalStock - heldQty);
     const isLegacyPreorder = product.inventoryMode === INVENTORY_MODES.LEGACY && Boolean(product.isPre);
-
-    const existingItem = await CartItem.findOne({
-      where: {
-        cartId: cart.id,
-        productId: product.id,
-        variantId: normalizedVariantId,
-      },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
 
     const nextQuantity = existingItem ? existingItem.quantity + quantity : quantity;
     if (nextQuantity > MAX_CART_ITEM_QUANTITY) {
@@ -1018,6 +1020,115 @@ async function mergeGuestCart({ userId, guestId }) {
   });
 }
 
+/**
+ * Reconciles ONLY the exact purchased basket lines recorded at checkout initiation,
+ * running at most once per order inside the caller's locked transaction.
+ * Caller MUST already hold Order -> Cart -> CartItem locks in global DAG order.
+ */
+async function reconcileCheckoutCartInTransaction({
+  order,
+  lockedCart = null,
+  lockedCartItems = [],
+  dbNow,
+  transaction,
+}) {
+  if (!transaction || typeof transaction !== 'object' || transaction.finished) {
+    throw new Error('reconcileCheckoutCartInTransaction requires an active caller transaction.');
+  }
+  if (!order) {
+    return { reconciled: false, skippedReason: 'MISSING_ORDER' };
+  }
+  if (order.cartReconciledAt) {
+    return { reconciled: false, alreadyReconciled: true };
+  }
+
+  const snapshot = Array.isArray(order.checkoutCartSnapshot) ? order.checkoutCartSnapshot : [];
+  const effectiveNow = dbNow || (await getDbNow(transaction));
+
+  if (!lockedCart || lockedCart.userId !== order.userId || snapshot.length === 0) {
+    order.cartReconciledAt = effectiveNow;
+    return {
+      reconciled: false,
+      skippedReason: !lockedCart
+        ? 'CART_NOT_FOUND'
+        : lockedCart.userId !== order.userId
+          ? 'SESSION_OWNER_MISMATCH'
+          : 'EMPTY_SNAPSHOT',
+    };
+  }
+
+  const cartItemById = new Map((lockedCartItems || []).map((item) => [item.id, item]));
+  const removedLines = [];
+  const decrementedLines = [];
+  const preservedLines = [];
+
+  for (const snap of snapshot) {
+    const snapQty = Number(snap?.quantity || 0);
+    if (!snap?.cartItemId || !Number.isInteger(snapQty) || snapQty <= 0) {
+      continue;
+    }
+
+    const cartItem = cartItemById.get(snap.cartItemId);
+    if (!cartItem) {
+      preservedLines.push({
+        cartItemId: snap.cartItemId,
+        reason: 'LINE_NO_LONGER_PRESENT',
+      });
+      continue;
+    }
+
+    const sameProduct = String(cartItem.productId) === String(snap.productId);
+    const sameVariant =
+      (cartItem.variantId ?? null) === (snap.variantId ?? null);
+
+    if (!sameProduct || !sameVariant) {
+      preservedLines.push({
+        cartItemId: cartItem.id,
+        reason: 'LINE_TARGET_CHANGED',
+      });
+      continue;
+    }
+
+    if (cartItem.quantity === snapQty) {
+      await cartItem.destroy({ transaction });
+      cartItemById.delete(cartItem.id);
+      removedLines.push({
+        cartItemId: cartItem.id,
+        productId: cartItem.productId,
+        variantId: cartItem.variantId ?? null,
+        quantity: snapQty,
+      });
+    } else if (cartItem.quantity > snapQty) {
+      cartItem.quantity -= snapQty;
+      await cartItem.save({ transaction });
+      decrementedLines.push({
+        cartItemId: cartItem.id,
+        productId: cartItem.productId,
+        variantId: cartItem.variantId ?? null,
+        removedQty: snapQty,
+        remainingQty: cartItem.quantity,
+      });
+    } else {
+      // Customer explicitly reduced or altered the cart line below checkout qty:
+      // preserve rather than deleting potentially newly-intended contents.
+      preservedLines.push({
+        cartItemId: cartItem.id,
+        productId: cartItem.productId,
+        variantId: cartItem.variantId ?? null,
+        reason: 'REDUCED_BELOW_CHECKOUT_QTY',
+      });
+    }
+  }
+
+  order.cartReconciledAt = effectiveNow;
+  return {
+    reconciled: true,
+    removedLines,
+    decrementedLines,
+    preservedLines,
+  };
+}
+
 module.exports = {
   MAX_CART_ITEM_QUANTITY,
   GUEST_CART_TTL_MS,
@@ -1033,5 +1144,6 @@ module.exports = {
   removeLegacyProductFromCart,
   clearCartForIdentity,
   mergeGuestCart,
+  reconcileCheckoutCartInTransaction,
   formatCartForResponse,
 };

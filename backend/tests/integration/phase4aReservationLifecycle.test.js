@@ -474,13 +474,16 @@ describe('Phase 4A Integration: Inventory Reservation Lifecycle & PostgreSQL Inv
       (err) => err.name === 'SequelizeUniqueConstraintError'
     );
 
+    // Phase 4C trigger blocks OrderItem snapshot mutation before FK triggers run; pre-snapshot legacy lines still hit RESTRICT FK
     await assert.rejects(
       () =>
         sequelize.query(
           `UPDATE order_items SET "variantId" = :vid WHERE id = :oiId;`,
           { replacements: { vid: vRed.id, oiId: oi.id } }
         ),
-      (err) => err.parent?.constraint === 'inventory_reservations_orderItemId_fkey'
+      (err) =>
+        err.parent?.constraint === 'inventory_reservations_orderItemId_fkey' ||
+        err.parent?.constraint === 'order_items_immutable_snapshot_chk'
     );
   });
 });

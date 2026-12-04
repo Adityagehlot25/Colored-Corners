@@ -11,6 +11,9 @@ const Cart = require('./Cart');
 const CartItem = require('./CartItem');
 const Review = require('./Review');
 const InventoryReservation = require('./InventoryReservation');
+const PaymentAttempt = require('./PaymentAttempt');
+const WebhookEvent = require('./WebhookEvent');
+const PaymentResolution = require('./PaymentResolution');
 
 // 2. Define Relationships (The Associations)
 
@@ -74,6 +77,23 @@ InventoryReservation.belongsTo(Product, { foreignKey: 'productId', as: 'product'
 ProductVariant.hasMany(InventoryReservation, { foreignKey: 'variantId', as: 'reservations', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 InventoryReservation.belongsTo(ProductVariant, { foreignKey: 'variantId', as: 'variant' });
 
+// --- Phase 4C Payment, Webhook & Resolution Relationships ---
+
+Order.hasMany(PaymentAttempt, { foreignKey: 'orderId', as: 'paymentAttempts', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+PaymentAttempt.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+User.hasMany(PaymentAttempt, { foreignKey: 'userId', as: 'paymentAttempts', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+PaymentAttempt.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+Order.hasMany(WebhookEvent, { foreignKey: 'orderId', as: 'webhookEvents', onDelete: 'SET NULL', onUpdate: 'CASCADE' });
+WebhookEvent.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+Order.hasMany(PaymentResolution, { foreignKey: 'orderId', as: 'paymentResolutions', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+PaymentResolution.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+PaymentAttempt.hasOne(PaymentResolution, { foreignKey: 'paymentAttemptId', as: 'resolution', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+PaymentResolution.belongsTo(PaymentAttempt, { foreignKey: 'paymentAttemptId', as: 'paymentAttempt' });
+
 // --- Review Relationships ---
 
 // Product <-> Review (One-to-Many, protected against destructive product deletion cascades)
@@ -97,4 +117,7 @@ module.exports = {
   CartItem,
   Review,
   InventoryReservation,
+  PaymentAttempt,
+  WebhookEvent,
+  PaymentResolution,
 };

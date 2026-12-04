@@ -1,9 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { useCart } from '../context/CartContext';
+import {
+  classifyOrderStatusResult,
+  formatPaiseToInr,
+  priceToPaise,
+} from '../utils/cartHelpers';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -11,10 +16,9 @@ export default function OrderSuccess() {
   const navigate = useNavigate();
   const { state } = useLocation();
   const [searchParams] = useSearchParams();
-  const { cart, clearCart } = useCart() || {};
+  const { fetchCart } = useCart() || {};
 
-  // Extract initial values from router state or query params
-  const initialOrderId =
+  const orderId =
     state?.orderId ||
     state?.order?.id ||
     searchParams.get('orderId') ||
@@ -22,163 +26,175 @@ export default function OrderSuccess() {
     searchParams.get('id') ||
     '';
 
-  const initialAmount =
-    state?.total ||
-    state?.amount ||
-    state?.order?.amount ||
-    searchParams.get('total') ||
-    searchParams.get('amount') ||
-    '';
+  const [orderStatusData, setOrderStatusData] = useState(null);
+  const [loading, setLoading] = useState(Boolean(orderId));
+  const [fetchError, setFetchError] = useState('');
 
-  const initialMethod =
-    state?.paymentMethod ||
-    state?.method ||
-    searchParams.get('paymentMethod') ||
-    searchParams.get('method') ||
-    '';
-
-  const [orderData, setOrderData] = useState({
-    orderId: initialOrderId,
-    paymentMethod: initialMethod || 'Online Payment',
-    date: state?.date || state?.createdAt || state?.order?.createdAt || '',
-    total: initialAmount,
-  });
-
-  // Ensure cart is cleared on successful order landing
-  useEffect(() => {
-    if (cart && cart.length > 0 && clearCart) {
-      clearCart();
-    }
-  }, [cart, clearCart]);
-
-  // Fetch real order from customer history if some fields are missing
-  useEffect(() => {
+  const loadPersistedOrderStatus = useCallback(async () => {
     const token = localStorage.getItem('token');
-    if (!token) return;
+    if (!token || !orderId) {
+      setLoading(false);
+      return;
+    }
 
-    let ignore = false;
-    const fetchOrderDetails = async () => {
-      try {
-        const res = await axios.get(`${backendUrl}/orders/history`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-
-        if (!ignore && Array.isArray(res.data) && res.data.length > 0) {
-          const matched = initialOrderId
-            ? res.data.find((o) => String(o.id) === String(initialOrderId))
-            : res.data[0];
-
-          if (matched) {
-            setOrderData((prev) => ({
-              orderId: prev.orderId || matched.id || '',
-              paymentMethod: prev.paymentMethod || 'Online Payment',
-              date: prev.date || matched.createdAt || '',
-              total: prev.total !== undefined && prev.total !== '' ? prev.total : (matched.amount || ''),
-            }));
-          }
-        }
-      } catch (err) {
-        console.warn('Could not fetch order history', err);
+    setLoading(true);
+    setFetchError('');
+    try {
+      const res = await axios.get(
+        `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status?sync=1`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      setOrderStatusData(res.data);
+      if (fetchCart) {
+        await fetchCart();
       }
-    };
+    } catch (err) {
+      setFetchError(err?.response?.data?.message || 'Could not verify persisted order details.');
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchCart, orderId]);
 
-    fetchOrderDetails();
-    return () => {
-      ignore = true;
-    };
-  }, [initialOrderId]);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadPersistedOrderStatus();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadPersistedOrderStatus]);
 
-  // Format date as DD/MM/YY (e.g. 01/12/26)
   const formatDate = (val) => {
-    const dateObj = val ? new Date(val) : new Date();
-    if (isNaN(dateObj.getTime())) return '—';
+    if (!val) return '—';
+    const dateObj = new Date(val);
+    if (Number.isNaN(dateObj.getTime())) return '—';
     const dd = String(dateObj.getDate()).padStart(2, '0');
     const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
     const yy = String(dateObj.getFullYear()).slice(-2);
     return `${dd}/${mm}/${yy}`;
   };
 
-  const displayOrderId = orderData.orderId || '—';
-  const displayPaymentMethod = orderData.paymentMethod || 'Online Payment';
-  const displayDate = formatDate(orderData.date);
+  const classification = classifyOrderStatusResult(orderStatusData);
+  const isConfirmed = classification.isConfirmed;
+
+  const displayOrderId = orderStatusData?.orderId || orderId || '—';
+  const displayDate = formatDate(orderStatusData?.paidAt || orderStatusData?.createdAt);
   const displayTotal =
-    orderData.total !== undefined && orderData.total !== null && orderData.total !== ''
-      ? `₹${Number(orderData.total).toLocaleString('en-IN')}`
-      : '—';
+    orderStatusData?.amountPaise !== undefined
+      ? formatPaiseToInr(orderStatusData.amountPaise)
+      : orderStatusData?.amount
+        ? formatPaiseToInr(priceToPaise(orderStatusData.amount))
+        : '—';
+  const displayShipping =
+    orderStatusData?.shippingPaise !== null && orderStatusData?.shippingPaise !== undefined
+      ? formatPaiseToInr(orderStatusData.shippingPaise)
+      : null;
 
   return (
     <div className="min-h-screen bg-[#FFF9EE] flex flex-col font-sans">
       <Navbar />
 
       <main className="flex-1 flex items-center justify-center px-4 py-12">
-        <div className="flex flex-col items-center gap-[40px] w-full max-w-[369px] p-[20px] rounded-[20px] border border-[rgba(92,80,64,0.20)] bg-white shadow-[0_10px_20px_0_rgba(0,0,0,0.10)]">
-          {/* Inner Content Section */}
-          <div className="flex flex-col justify-center items-center gap-[20px] self-stretch">
-            {/* Icon + Heading Wrapper */}
-            <div className="flex flex-col items-center gap-[20px] w-[233px]">
-              <img
-                src="/PaymentSuccessIcon.svg"
-                alt="Order Placed"
-                className="w-[120px] h-[100px] aspect-[6/5] object-contain select-none pointer-events-none"
-              />
-              <h1 className="self-stretch text-center text-[#222222] font-['Inter',sans-serif] text-[20px] font-semibold leading-normal tracking-[-0.6px]">
-                Your order has been successfully placed
+        <div className="flex flex-col items-center gap-[32px] w-full max-w-[420px] p-[24px] rounded-[20px] border border-[rgba(92,80,64,0.20)] bg-white shadow-[0_10px_20px_0_rgba(0,0,0,0.10)]">
+          {loading ? (
+            <div className="py-10 text-center space-y-2">
+              <p className="text-[#3A332B] font-semibold text-base">Confirming order status...</p>
+              <p className="text-xs text-[#5C5140]/75">
+                Verifying persisted payment state with the server.
+              </p>
+            </div>
+          ) : fetchError || !orderId ? (
+            <div className="py-6 text-center space-y-4">
+              <h1 className="text-[#222222] text-[20px] font-semibold">
+                {orderId ? 'Order status unavailable' : 'No order selected'}
               </h1>
+              <p className="text-sm text-[#5C5140]/80">
+                {fetchError || 'Please view your order history from your account.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/orders/history')}
+                className="w-full h-[48px] rounded-[12px] bg-[#5C5140] text-white text-sm font-medium cursor-pointer"
+              >
+                View Order History
+              </button>
             </div>
+          ) : (
+            <>
+              <div className="flex flex-col justify-center items-center gap-[20px] self-stretch">
+                <div className="flex flex-col items-center gap-[16px] text-center">
+                  <img
+                    src={isConfirmed ? '/PaymentSuccessIcon.svg' : '/PaymentFailedIcon.svg'}
+                    alt={classification.title}
+                    className="w-[120px] h-[100px] aspect-[6/5] object-contain select-none pointer-events-none"
+                  />
+                  <h1 className="text-center text-[#222222] font-['Inter',sans-serif] text-[20px] font-semibold leading-normal tracking-[-0.6px]">
+                    {classification.title}
+                  </h1>
+                  {!isConfirmed && (
+                    <p className="text-xs text-[#5C5140] max-w-[320px]">
+                      {classification.description}
+                    </p>
+                  )}
+                </div>
 
-            {/* Order Summary Details: 4 two-column rows */}
-            <div className="self-stretch flex flex-col gap-3 pt-2">
-              <div className="flex justify-between items-center text-[14px]">
-                <span className="text-[rgba(0,0,0,0.54)] font-['Inter_Display','Inter',sans-serif]">
-                  Order ID
-                </span>
-                <span
-                  className="text-[#222222] font-['Inter_Display','Inter',sans-serif] font-medium text-right truncate max-w-[170px]"
-                  title={displayOrderId}
+                <div className="self-stretch flex flex-col gap-3 pt-2 border-t border-[#E8E1D3]">
+                  <div className="flex justify-between items-center text-[14px]">
+                    <span className="text-[rgba(0,0,0,0.54)]">Order ID</span>
+                    <span
+                      className="text-[#222222] font-medium text-right truncate max-w-[190px]"
+                      title={displayOrderId}
+                    >
+                      {displayOrderId}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between items-center text-[14px]">
+                    <span className="text-[rgba(0,0,0,0.54)]">Status</span>
+                    <span className="text-[#222222] font-medium text-right">
+                      {orderStatusData?.paymentState || orderStatusData?.status || '—'}
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between items-center text-[14px]">
+                    <span className="text-[rgba(0,0,0,0.54)]">Date</span>
+                    <span className="text-[#222222] font-medium text-right">{displayDate}</span>
+                  </div>
+
+                  {displayShipping !== null && (
+                    <div className="flex justify-between items-center text-[14px]">
+                      <span className="text-[rgba(0,0,0,0.54)]">Shipping</span>
+                      <span className="text-[#222222] font-medium text-right">{displayShipping}</span>
+                    </div>
+                  )}
+
+                  <div className="flex justify-between items-center text-[14px]">
+                    <span className="text-[rgba(0,0,0,0.54)]">Total</span>
+                    <span className="text-[#222222] font-semibold text-right">{displayTotal}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="self-stretch flex flex-col gap-2.5">
+                {!isConfirmed && (
+                  <button
+                    type="button"
+                    onClick={loadPersistedOrderStatus}
+                    className="flex h-[48px] px-[24px] justify-center items-center self-stretch rounded-[12px] border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] text-[15px] font-medium cursor-pointer"
+                  >
+                    Refresh Order Status
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => navigate('/orders/history')}
+                  className="flex h-[51px] px-[24px] py-[16px] justify-center items-center self-stretch rounded-[12px] bg-[#5C5140] hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer border-none outline-none select-none"
                 >
-                  {displayOrderId}
-                </span>
+                  <span className="text-white text-[16px] font-normal">
+                    View My Orders
+                  </span>
+                </button>
               </div>
-
-              <div className="flex justify-between items-center text-[14px]">
-                <span className="text-[rgba(0,0,0,0.54)] font-['Inter_Display','Inter',sans-serif]">
-                  Payment Method
-                </span>
-                <span className="text-[#222222] font-['Inter_Display','Inter',sans-serif] font-medium text-right">
-                  {displayPaymentMethod}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center text-[14px]">
-                <span className="text-[rgba(0,0,0,0.54)] font-['Inter_Display','Inter',sans-serif]">
-                  Date &amp; Time
-                </span>
-                <span className="text-[#222222] font-['Inter_Display','Inter',sans-serif] font-medium text-right">
-                  {displayDate}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center text-[14px]">
-                <span className="text-[rgba(0,0,0,0.54)] font-['Inter_Display','Inter',sans-serif]">
-                  Total
-                </span>
-                <span className="text-[#222222] font-['Inter_Display','Inter',sans-serif] font-semibold text-right">
-                  {displayTotal}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* CTA Button */}
-          <button
-            type="button"
-            onClick={() => navigate('/profile')}
-            className="flex h-[51px] px-[24px] py-[16px] justify-center items-center gap-[10px] self-stretch rounded-[12px] bg-[#5C5140] hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer border-none outline-none select-none"
-          >
-            <span className="text-white font-['Inter_Display','Inter',sans-serif] text-[16px] font-normal leading-normal tracking-[-0.48px]">
-              Go to My Account
-            </span>
-          </button>
+            </>
+          )}
         </div>
       </main>
 

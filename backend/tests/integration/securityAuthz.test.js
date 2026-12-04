@@ -1,5 +1,6 @@
 const { describe, it, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const path = require('node:path');
@@ -16,7 +17,7 @@ const {
   createLegacyProduct,
   jsonRequest,
 } = require('../helpers/testDb');
-const { User, Product, ProductVariant } = require('../../src/models');
+const { User, Product, ProductVariant, Cart, CartItem } = require('../../src/models');
 
 describe('Authorization & Adversarial Security Tests', () => {
   let srv;
@@ -289,17 +290,47 @@ describe('Authorization & Adversarial Security Tests', () => {
     });
     assert.equal(cartAddManaged.status, 409);
 
+    const shippingAddress = {
+      recipientName: 'Security Test Customer',
+      flat: '12A',
+      building: 'Rose Residency',
+      city: 'Mumbai',
+      state: 'Maharashtra',
+      pin: '400001',
+      phone: '9876543210',
+    };
+
+    // Even if a VARIANT item already exists in a persisted cart while the flag is off, checkout MUST reject it
+    const seededCart = await Cart.create({ userId: customer.user.id });
+    const managedDefaultVariant = await ProductVariant.findOne({
+      where: { productId: managed.id },
+    });
+    const seededVariantItem = await CartItem.create({
+      cartId: seededCart.id,
+      productId: managed.id,
+      variantId: managedDefaultVariant.id,
+      quantity: 1,
+    });
+
     const checkoutManaged = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
       token: customer.token,
-      body: { cartItems: [{ product: { id: managed.id, name: managed.name }, qty: 1 }] },
+      body: {
+        idempotencyKey: crypto.randomUUID(),
+        shippingAddress,
+      },
     });
     assert.equal(checkoutManaged.status, 409);
 
     const legacyCheckoutRoute = await jsonRequest(srv.baseUrl, 'POST', '/orders/checkout', {
       token: customer.token,
-      body: { cartItems: [{ product: { id: managed.id, name: managed.name }, qty: 1 }] },
+      body: {
+        idempotencyKey: crypto.randomUUID(),
+        shippingAddress,
+      },
     });
     assert.equal(legacyCheckoutRoute.status, 409);
+
+    await seededVariantItem.destroy();
 
     // Unpublished legacy product in an existing cart: cart stays intact & removable, checkout blocked
     const legacyProd = await createLegacyProduct({
@@ -332,7 +363,10 @@ describe('Authorization & Adversarial Security Tests', () => {
     assert.equal(
       (await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
         token: customer.token,
-        body: { cartItems: [{ product: { id: legacyProd.id, name: legacyProd.name }, qty: 1 }] },
+        body: {
+          idempotencyKey: crypto.randomUUID(),
+          shippingAddress,
+        },
       })).status,
       409
     );

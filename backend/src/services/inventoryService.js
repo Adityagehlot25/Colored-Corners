@@ -1,78 +1,124 @@
-const { sequelize, Product, OrderItem } = require('../models');
+const { sequelize, Order, Product, OrderItem, InventoryReservation } = require('../models');
 const { INVENTORY_MODES } = require('../constants/productConstants');
+const { getHeldReservedQuantityMap } = require('./inventoryReservationService');
 
 /**
- * Atomically deducts physical stock for an order.
- * Uses row-level locking to prevent overselling if two users 
- * try to buy the same item at the exact same millisecond.
+ * Legacy-only inventory deduction fallback.
+ * Strictly isolated from Phase 4C checkout orders (which MUST use InventoryReservation)
+ * and always accounts for HELD reservations so legacy paths can never oversell reserved stock.
  *
- * @param {string} orderId - The UUID of the paid order
+ * @deprecated For Phase 4C+ orders, use `inventoryReservationService.consumeOrFulfillOrderReservations`.
+ * @param {string} orderId - The UUID of a pre-Phase-4C legacy order
  */
 exports.deductStockAtomically = async (orderId) => {
-  // 1. Fetch all items associated with this order
-  const itemsToDeduct = await OrderItem.findAll({ where: { orderId } });
-
-  if (!itemsToDeduct || itemsToDeduct.length === 0) {
-    throw new Error('No items found for this order.');
-  }
-
-  // 2. ANTI-DEADLOCK SORTING: 
-  // If User A buys [Shirt, Pants] and User B buys [Pants, Shirt] at the same time,
-  // the database can deadlock while locking rows. Sorting by ID guarantees 
-  // all transactions lock rows in the exact same chronological order.
-  const sortedItems = itemsToDeduct.sort((a, b) => a.productId.localeCompare(b.productId));
-
-  // 3. Initiate the Managed Database Transaction
   const transaction = await sequelize.transaction();
 
   try {
-    for (const item of sortedItems) {
-      // 4. THE LOCK: 'transaction.LOCK.UPDATE'
-      // This commands PostgreSQL to lock this specific product row. 
-      // Any other concurrent checkout must wait until this transaction finishes.
-      const product = await Product.findByPk(item.productId, {
+    // Lock Order first in global DAG order: Order -> Product(id ASC)
+    const order = await Order.findByPk(orderId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!order) {
+      throw new Error('Order not found.');
+    }
+
+    if (order.paymentState !== null && order.paymentState !== undefined) {
+      throw new Error(
+        `Order ${orderId} uses Phase 4C reservation lifecycle (${order.paymentState}) and cannot bypass reservations via legacy deductStockAtomically.`
+      );
+    }
+
+    const reservationCount = await InventoryReservation.count({
+      where: { orderId },
+      transaction,
+    });
+    if (reservationCount > 0) {
+      throw new Error(
+        `Order ${orderId} has inventory reservations and cannot bypass them via legacy deductStockAtomically.`
+      );
+    }
+
+    const itemsToDeduct = await OrderItem.findAll({
+      where: { orderId },
+      order: [
+        ['productId', 'ASC'],
+        ['id', 'ASC'],
+      ],
+      transaction,
+    });
+
+    if (!itemsToDeduct || itemsToDeduct.length === 0) {
+      throw new Error('No items found for this order.');
+    }
+
+    const sortedProductIds = Array.from(new Set(itemsToDeduct.map((i) => i.productId))).sort();
+    const lockedProducts = [];
+    const productById = new Map();
+
+    for (const pid of sortedProductIds) {
+      const product = await Product.findByPk(pid, {
         transaction,
-        lock: transaction.LOCK.UPDATE
+        lock: transaction.LOCK.UPDATE,
       });
-
       if (!product) {
-        throw new Error(`Product ${item.productId} no longer exists.`);
+        throw new Error(`Product ${pid} no longer exists.`);
       }
+      lockedProducts.push(product);
+      productById.set(pid, product);
+    }
 
+    const heldMap = await getHeldReservedQuantityMap({
+      legacyProductIds: sortedProductIds,
+      transaction,
+    });
+
+    const requestedByProduct = new Map();
+    for (const item of itemsToDeduct) {
       if (item.variantId !== null && item.variantId !== undefined) {
-        throw new Error(`Order item ${item.id} references a variant and cannot be deducted by legacy inventory service.`);
+        throw new Error(
+          `Order item ${item.id} references a variant and cannot be deducted by legacy inventory service.`
+        );
       }
-
+      const product = productById.get(item.productId);
       if (product.inventoryMode !== INVENTORY_MODES.LEGACY) {
-        throw new Error(`Product ${product.name} uses variants and cannot be deducted by legacy inventory service.`);
+        throw new Error(
+          `Product ${product.name} uses variants and cannot be deducted by legacy inventory service.`
+        );
+      }
+      requestedByProduct.set(
+        product.id,
+        (requestedByProduct.get(product.id) || 0) + Number(item.quantity)
+      );
+    }
+
+    for (const product of lockedProducts) {
+      const totalRequested = requestedByProduct.get(product.id) || 0;
+      const heldQty = heldMap.byLegacyProductId.get(product.id) || 0;
+      const available = Number(product.pStock) - heldQty;
+
+      if (!product.isPre && available < totalRequested) {
+        throw new Error(`Insufficient available stock for ${product.name}.`);
+      }
+      if (Number(product.pStock) - totalRequested < heldQty) {
+        throw new Error(
+          `Cannot deduct stock for ${product.name} below active HELD reservation quantity (${heldQty}).`
+        );
       }
 
-      // 5. Concurrency Check: Ensure stock hasn't dropped below requested quantity
-      if (!product.isPre && product.pStock < item.quantity) {
-        throw new Error(`Insufficient stock for ${product.name}.`);
-      }
-
-      // 6. Safely deduct the stock
-      product.pStock -= item.quantity;
-
-      // BR-CAT-02: If stock hits zero (and it's not a pre-order), mark it Out of Stock
-      // Do not flip an unpublished DRAFT back to active/out-of-stock states.
+      product.pStock = Number(product.pStock) - totalRequested;
       if (product.pStock === 0 && !product.isPre && product.status === 'ACTIVE') {
         product.status = 'OUT_OF_STOCK';
       }
-
-      // Save the updated product within the locked transaction
       await product.save({ transaction });
     }
 
-    // 7. Commit the transaction. The locks are now released.
     await transaction.commit();
     return true;
-
   } catch (error) {
-    // 8. If ANY item fails (e.g. out of stock), rollback everything. 
-    // No stock is deducted, ensuring data integrity.
-    await transaction.rollback();
-    throw error; 
+    if (!transaction.finished) {
+      await transaction.rollback();
+    }
+    throw error;
   }
 };

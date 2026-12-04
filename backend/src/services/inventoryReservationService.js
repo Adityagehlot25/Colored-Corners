@@ -10,17 +10,23 @@ const {
 } = require('../models');
 const { INVENTORY_MODES, MAX_PG_INT } = require('../constants/productConstants');
 const { RESERVATION_STATES, getReservationTtlSeconds } = require('../constants/commerceConstants');
+const { isVariantStorefrontEnabled } = require('../config/featureFlags');
 const { isValidUuid } = require('../validators/productValidator');
 const { AppError } = require('../utils/appError');
 const { computeDerivedParentMetrics } = require('../utils/productMetrics');
 
 /**
  * Global Locking Hierarchy (Cycle-Free DAG):
- *   1. Order (by id ASC, FOR UPDATE)
- *   2. Product (sorted by id ASC, FOR UPDATE)
- *   3. ProductVariant (sorted by id ASC, FOR UPDATE)
- *   4. InventoryReservation (sorted by id ASC, FOR UPDATE)
- *   5. ProductImage (sorted by id ASC, FOR UPDATE)
+ *   0. WebhookEvent (id ASC, FOR UPDATE)
+ *   1. User (id ASC, FOR UPDATE)
+ *   2. Order (id ASC, FOR UPDATE)
+ *   2b. PaymentAttempt / PaymentResolution (id ASC, FOR UPDATE)
+ *   3. Cart (userCart -> guestCart, FOR UPDATE)
+ *   4. CartItem (sorted by id ASC, FOR UPDATE)
+ *   5. Product (sorted by id ASC, FOR UPDATE)
+ *   6. ProductVariant (sorted by id ASC, FOR UPDATE)
+ *   7. InventoryReservation (sorted by id ASC, FOR UPDATE)
+ *   8. ProductImage (sorted by id ASC, FOR UPDATE)
  *
  * Caller Transaction Contract:
  *   All mutating reservation primitives REQUIRE an active caller-owned Sequelize transaction.
@@ -905,6 +911,272 @@ async function findExpiredHeldReservations({ asOf = null, limit = 100, transacti
   });
 }
 
+/**
+ * Verifies complete 1-to-1 reservation coverage against all OrderItems for an order.
+ * Returns { complete, reason, reservationByOrderItemId }.
+ */
+function evaluateOrderReservationCompleteness({ orderId, orderItems, reservations }) {
+  if (!Array.isArray(orderItems) || orderItems.length === 0) {
+    return { complete: false, reason: 'Order contains no line items.' };
+  }
+  if (!Array.isArray(reservations) || reservations.length !== orderItems.length) {
+    return {
+      complete: false,
+      reason: `Reservation count (${reservations?.length || 0}) does not match order item count (${orderItems.length}).`,
+    };
+  }
+
+  const byOrderItemId = new Map();
+  for (const res of reservations) {
+    if (String(res.orderId) !== String(orderId)) {
+      return { complete: false, reason: `Reservation ${res.id} does not belong to order ${orderId}.` };
+    }
+    if (byOrderItemId.has(res.orderItemId)) {
+      return { complete: false, reason: `Duplicate reservation for order item ${res.orderItemId}.` };
+    }
+    byOrderItemId.set(res.orderItemId, res);
+  }
+
+  for (const item of orderItems) {
+    const match = byOrderItemId.get(item.id);
+    if (!match) {
+      return { complete: false, reason: `Order item ${item.id} has no matching inventory reservation.` };
+    }
+    if (String(match.productId) !== String(item.productId)) {
+      return { complete: false, reason: `Reservation product mismatch on order item ${item.id}.` };
+    }
+    if ((match.variantId ?? null) !== (item.variantId ?? null)) {
+      return { complete: false, reason: `Reservation variant mismatch on order item ${item.id}.` };
+    }
+    if (Number(match.quantity) !== Number(item.quantity)) {
+      return { complete: false, reason: `Reservation quantity mismatch on order item ${item.id}.` };
+    }
+  }
+
+  return { complete: true, reason: null, byOrderItemId };
+}
+
+/**
+ * Finalizes inventory for a captured payment inside a caller-owned transaction:
+ * 1. Verifies complete 1-to-1 reservation coverage across ALL OrderItems.
+ * 2. If all reservations are HELD, consumes them cleanly.
+ * 3. If all reservations are EXPIRED or RELEASED (late payment after expiry/release),
+ *    attempts all-or-nothing fulfillment ONLY if every item is still legitimately
+ *    purchasable and available stock (physical - active HELD) satisfies all quantities.
+ */
+async function consumeOrFulfillOrderReservations({ orderId, now = null, transaction } = {}) {
+  requireCallerTransaction(transaction, 'consumeOrFulfillOrderReservations');
+
+  if (!isValidUuid(orderId)) {
+    throw new AppError(400, 'Invalid order ID format.');
+  }
+
+  const order = await Order.findByPk(orderId, {
+    transaction,
+    lock: transaction.LOCK.UPDATE,
+  });
+  if (!order) {
+    throw new AppError(404, 'Order not found.');
+  }
+
+  const orderItems = await OrderItem.findAll({
+    where: { orderId: order.id },
+    order: [['id', 'ASC']],
+    transaction,
+  });
+
+  // Discover target IDs before locking in strict top-down DAG order:
+  // Order -> Product(id ASC) -> ProductVariant(id ASC) -> InventoryReservation(id ASC)
+  const prelimReservations = await InventoryReservation.findAll({
+    where: { orderId: order.id },
+    attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'quantity', 'state'],
+    order: [['id', 'ASC']],
+    transaction,
+  });
+
+  const completenessPrelim = evaluateOrderReservationCompleteness({
+    orderId: order.id,
+    orderItems,
+    reservations: prelimReservations,
+  });
+  if (!completenessPrelim.complete) {
+    const err = new AppError(409, completenessPrelim.reason);
+    err.resolutionReason = 'INCOMPLETE_RESERVATIONS';
+    throw err;
+  }
+
+  const states = new Set(prelimReservations.map((r) => r.state));
+  if (states.size !== 1) {
+    const err = new AppError(409, 'Order reservations are in an inconsistent mixed state.');
+    err.resolutionReason = 'INCOMPLETE_RESERVATIONS';
+    throw err;
+  }
+
+  const uniformState = prelimReservations[0].state;
+  if (uniformState === RESERVATION_STATES.HELD) {
+    const consumed = await consumeOrderReservations({ orderId: order.id, now, transaction });
+    return { mode: 'CONSUMED_HELD', reservations: consumed };
+  }
+
+  if (uniformState === RESERVATION_STATES.CONSUMED) {
+    const err = new AppError(409, 'Order reservations have already been consumed.');
+    err.alreadyConsumed = true;
+    throw err;
+  }
+
+  if (
+    uniformState !== RESERVATION_STATES.EXPIRED &&
+    uniformState !== RESERVATION_STATES.RELEASED
+  ) {
+    const err = new AppError(409, `Cannot fulfill reservations in "${uniformState}" state.`);
+    err.resolutionReason = 'FINALIZATION_STOCK_UNAVAILABLE';
+    throw err;
+  }
+
+  // Late-payment path (all reservations EXPIRED or RELEASED)
+  const {
+    reservations,
+    productById,
+    lockedVariants,
+    variantById,
+  } = await lockOrderWithReservations({
+    orderId: order.id,
+    lockAllProductVariants: true,
+    transaction,
+  });
+
+  const completenessLocked = evaluateOrderReservationCompleteness({
+    orderId: order.id,
+    orderItems,
+    reservations,
+  });
+  if (!completenessLocked.complete) {
+    const err = new AppError(409, completenessLocked.reason);
+    err.resolutionReason = 'INCOMPLETE_RESERVATIONS';
+    throw err;
+  }
+
+  if (!reservations.every((r) => r.state === uniformState)) {
+    const err = new AppError(409, 'Reservation state changed concurrently before late fulfillment.');
+    err.resolutionReason = 'FINALIZATION_STOCK_UNAVAILABLE';
+    throw err;
+  }
+
+  const variantAgg = new Map();
+  const legacyAgg = new Map();
+  const affectedVariantProductIds = new Set();
+
+  for (const res of reservations) {
+    const product = productById.get(res.productId);
+    if (!product) {
+      const err = new AppError(409, `Product ${res.productId} no longer exists.`);
+      err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+      throw err;
+    }
+
+    if (product.status !== 'ACTIVE' || product.isPre) {
+      const err = new AppError(409, `Product "${product.name}" is no longer available for purchase.`);
+      err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+      throw err;
+    }
+
+    if (product.inventoryMode === INVENTORY_MODES.VARIANT) {
+      if (!isVariantStorefrontEnabled()) {
+        const err = new AppError(409, 'Variant checkout is currently disabled.');
+        err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+        throw err;
+      }
+      const variant = res.variantId ? variantById.get(res.variantId) : null;
+      if (!variant || variant.productId !== product.id || variant.isActive === false) {
+        const err = new AppError(409, `Selected variant for "${product.name}" is no longer available.`);
+        err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+        throw err;
+      }
+      variantAgg.set(variant.id, (variantAgg.get(variant.id) || 0) + Number(res.quantity));
+      affectedVariantProductIds.add(product.id);
+    } else if (product.inventoryMode === INVENTORY_MODES.LEGACY) {
+      if (res.variantId !== null && res.variantId !== undefined) {
+        const err = new AppError(409, `Legacy product "${product.name}" cannot target a variant.`);
+        err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+        throw err;
+      }
+      legacyAgg.set(product.id, (legacyAgg.get(product.id) || 0) + Number(res.quantity));
+    } else {
+      const err = new AppError(409, `Unsupported inventory mode on "${product.name}".`);
+      err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
+      throw err;
+    }
+  }
+
+  const heldMap = await getHeldReservedQuantityMap({
+    legacyProductIds: Array.from(legacyAgg.keys()),
+    variantIds: Array.from(variantAgg.keys()),
+    transaction,
+  });
+
+  for (const [variantId, reqQty] of variantAgg.entries()) {
+    const variant = variantById.get(variantId);
+    const heldByOthers = heldMap.byVariantId.get(variantId) || 0;
+    const available = Number(variant.stock) - heldByOthers;
+    if (available < reqQty || Number(variant.stock) < reqQty) {
+      const err = new AppError(
+        409,
+        `Insufficient available stock for late fulfillment of variant "${variant.sku}". Available: ${Math.max(0, available)}, required: ${reqQty}.`
+      );
+      err.resolutionReason = 'LATE_PAYMENT_OUT_OF_STOCK';
+      throw err;
+    }
+  }
+
+  for (const [productId, reqQty] of legacyAgg.entries()) {
+    const product = productById.get(productId);
+    const heldByOthers = heldMap.byLegacyProductId.get(productId) || 0;
+    const available = Number(product.pStock) - heldByOthers;
+    if (available < reqQty || Number(product.pStock) < reqQty) {
+      const err = new AppError(
+        409,
+        `Insufficient available stock for late fulfillment of "${product.name}". Available: ${Math.max(0, available)}, required: ${reqQty}.`
+      );
+      err.resolutionReason = 'LATE_PAYMENT_OUT_OF_STOCK';
+      throw err;
+    }
+  }
+
+  for (const [variantId, reqQty] of variantAgg.entries()) {
+    const variant = variantById.get(variantId);
+    variant.stock = Number(variant.stock) - reqQty;
+    await variant.save({ transaction });
+  }
+
+  for (const [productId, reqQty] of legacyAgg.entries()) {
+    const product = productById.get(productId);
+    product.pStock = Number(product.pStock) - reqQty;
+    await product.save({ transaction });
+  }
+
+  for (const pid of Array.from(affectedVariantProductIds).sort()) {
+    const product = productById.get(pid);
+    const productVariants = lockedVariants.filter((v) => v.productId === pid);
+    if (productVariants.length > 0) {
+      const derived = computeDerivedParentMetrics(productVariants);
+      product.price = derived.price;
+      product.pStock = derived.pStock;
+      await product.save({ transaction });
+    }
+  }
+
+  const dbNow = await getDatabaseNow(transaction);
+  const effectiveNow = resolveEffectiveTimestamp(now, dbNow);
+
+  for (const res of reservations) {
+    res.state = RESERVATION_STATES.CONSUMED;
+    res.finalizedAt = effectiveNow;
+    await res.save({ transaction });
+  }
+
+  return { mode: 'LATE_FULFILLED', reservations };
+}
+
 module.exports = {
   getDatabaseNow,
   resolveInventoryTarget,
@@ -913,6 +1185,8 @@ module.exports = {
   getProductAvailableInventorySummary,
   createReservationsForOrder,
   consumeOrderReservations,
+  consumeOrFulfillOrderReservations,
+  evaluateOrderReservationCompleteness,
   releaseOrderReservations,
   expireOrderReservations,
   releaseReservation,

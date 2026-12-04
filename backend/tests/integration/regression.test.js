@@ -6,6 +6,7 @@ const axios = require('axios');
 const {
   sequelize,
   emailLog,
+  seedMockRzpPayment,
   ensureTestSchema,
   resetTestData,
   startTestHttpServer,
@@ -13,7 +14,7 @@ const {
   createLegacyProduct,
   jsonRequest,
 } = require('../helpers/testDb');
-const { User, Product, Review } = require('../../src/models');
+const { User, Product, Review, InventoryReservation } = require('../../src/models');
 const oauthService = require('../../src/services/oauthService');
 
 describe('Existing Functionality Regression Tests', () => {
@@ -209,8 +210,9 @@ describe('Existing Functionality Regression Tests', () => {
     const checkoutRes = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
       token: customer.token,
       body: {
-        cartItems: [{ product: { id: p1.id, name: p1.name }, qty: 2 }],
+        idempotencyKey: crypto.randomUUID(),
         shippingAddress: {
+          recipientName: 'Priya Patel',
           flat: '12A',
           building: 'Lotus Residency',
           city: 'Mumbai',
@@ -221,9 +223,17 @@ describe('Existing Functionality Regression Tests', () => {
       },
     });
     assert.equal(checkoutRes.status, 200);
-    assert.equal(checkoutRes.data.amount, 70000);
+    // ₹350 x 2 + ₹50 fixed shipping = ₹750 (75000 paise)
+    assert.equal(checkoutRes.data.amount, 75000);
 
     const rzpPaymentId = 'pay_test_12345';
+    seedMockRzpPayment({
+      rzpOrderId: checkoutRes.data.rzpOrderId,
+      rzpPaymentId,
+      amountPaise: 75000,
+      status: 'captured',
+    });
+
     const sig = crypto
       .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
       .update(`${checkoutRes.data.rzpOrderId}|${rzpPaymentId}`)
@@ -242,6 +252,11 @@ describe('Existing Functionality Regression Tests', () => {
 
     const updatedProduct = await Product.findByPk(p1.id);
     assert.equal(updatedProduct.pStock, 3);
+    const consumedRes = await InventoryReservation.findAll({
+      where: { orderId: checkoutRes.data.orderId },
+    });
+    assert.equal(consumedRes.length, 1);
+    assert.equal(consumedRes[0].state, 'CONSUMED');
 
     // Customer order history
     const historyRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/history', {

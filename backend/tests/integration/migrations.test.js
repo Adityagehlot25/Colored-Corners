@@ -55,7 +55,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
-    assert.equal(expectedMigrationFiles.length, 5);
+    assert.equal(expectedMigrationFiles.length, 6);
     assert.equal(
       expectedMigrationFiles[3],
       '202612040004_phase4a_variant_commerce_foundation.js'
@@ -63,6 +63,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
     assert.equal(
       expectedMigrationFiles[4],
       '202612050005_phase4b_cart_identity_uniqueness.js'
+    );
+    assert.equal(
+      expectedMigrationFiles[5],
+      '202612050006_phase4c_checkout_payments_lifecycle.js'
     );
 
     await recreateTestDb(adminSeq, FRESH_DB);
@@ -101,6 +105,9 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
         'product_images',
         'orders',
         'order_items',
+        'payment_attempts',
+        'webhook_events',
+        'payment_resolutions',
         'inventory_reservations',
         'carts',
         'cart_items',
@@ -108,6 +115,21 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       ]) {
         assert.equal(tableNames.includes(expected), true, `Missing table ${expected}`);
       }
+
+      // Clean DB validates strict carts_owner_exclusive_chk XOR constraint and blocks ownerless/dual-owner inserts
+      const [[chkRow]] = await freshSeq.query(
+        `SELECT convalidated FROM pg_constraint WHERE conname = 'carts_owner_exclusive_chk';`
+      );
+      assert.equal(chkRow?.convalidated, true);
+      await assert.rejects(
+        () =>
+          freshSeq.query(
+            `INSERT INTO carts (id, "userId", "guestId", "createdAt", "updatedAt")
+             VALUES (:id, NULL, NULL, NOW(), NOW());`,
+            { replacements: { id: crypto.randomUUID() } }
+          ),
+        (err) => err.parent?.constraint === 'carts_owner_exclusive_chk'
+      );
     } finally {
       await freshSeq.close();
     }
@@ -602,7 +624,11 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
         }
       );
 
-      const migRes = await runMigrations(seq);
+      const migRes = await runMigrations(seq, {
+        onlyFiles: ['202612050006_phase4c_checkout_payments_lifecycle.js', '202612050005_phase4b_cart_identity_uniqueness.js'].filter(
+          (f) => f === '202612050005_phase4b_cart_identity_uniqueness.js'
+        ),
+      });
       assert.deepEqual(migRes.executed, ['202612050005_phase4b_cart_identity_uniqueness.js']);
 
       const [userCarts] = await seq.query(`SELECT id FROM carts WHERE "userId" = :userId;`, {
@@ -643,6 +669,111 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
           ),
         (err) => err.parent?.constraint === 'carts_user_id_uidx'
       );
+    } finally {
+      await seq.close();
+    }
+  });
+
+  it('upgrades a Phase 4B database with historical orders & ownerless carts cleanly via Migration 006 and enforces snapshot immutability', async () => {
+    await recreateTestDb(adminSeq, PHASE3_DB);
+    const seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${PHASE3_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      await runMigrations(seq, {
+        onlyFiles: [
+          '202612030001_initial_legacy_schema_baseline.js',
+          '202612030002_phase1_product_variants_and_seller_approval.js',
+          '202612030003_phase2_product_images.js',
+          '202612040004_phase4a_variant_commerce_foundation.js',
+          '202612050005_phase4b_cart_identity_uniqueness.js',
+        ],
+      });
+
+      const userId = crypto.randomUUID();
+      const sellerId = crypto.randomUUID();
+      const prodId = crypto.randomUUID();
+      const orderId = crypto.randomUUID();
+      const orderItemId = crypto.randomUUID();
+      const ownerlessCartId = crypto.randomUUID();
+
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES
+           (:userId, 'hist_cust@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, NOW(), NOW()),
+           (:sellerId, 'hist_seller@test.local', 'SELLER', 'local', 'VERIFIED', true, NOW(), NOW());`,
+        { replacements: { userId, sellerId } }
+      );
+
+      await seq.query(
+        `INSERT INTO products (id, "sellerId", sku, name, price, "pStock", status, category, "inventoryMode", "imageMode", imgs, facets, "createdAt", "updatedAt")
+         VALUES (:prodId, :sellerId, 'PRD-HIST-01', 'Historical Ceramic', 550.00, 3, 'ACTIVE', 'Tableware', 'LEGACY', 'LEGACY', ARRAY[]::varchar[], '{}'::jsonb, NOW(), NOW());`,
+        { replacements: { prodId, sellerId } }
+      );
+
+      await seq.query(
+        `INSERT INTO orders (id, "userId", amount, subtotal, status, "shippingAddress", "createdAt", "updatedAt")
+         VALUES (:orderId, :userId, 550.00, 550.00, 'PAID', '{"city":"Mumbai"}'::jsonb, NOW(), NOW());`,
+        { replacements: { orderId, userId } }
+      );
+
+      await seq.query(
+        `INSERT INTO order_items (id, "orderId", "productId", quantity, "priceAtPurchase", "productNameAtPurchase", "createdAt", "updatedAt")
+         VALUES (:orderItemId, :orderId, :prodId, 1, 550.00, 'Historical Ceramic', NOW(), NOW());`,
+        { replacements: { orderItemId, orderId, prodId } }
+      );
+
+      // Historical ownerless cart row that existed under Migration 005
+      await seq.query(
+        `INSERT INTO carts (id, "userId", "guestId", "createdAt", "updatedAt")
+         VALUES (:ownerlessCartId, NULL, NULL, NOW(), NOW());`,
+        { replacements: { ownerlessCartId } }
+      );
+
+      const migRes = await runMigrations(seq);
+      assert.deepEqual(migRes.executed, ['202612050006_phase4c_checkout_payments_lifecycle.js']);
+
+      // Historical rows remain intact
+      const [[histOrder]] = await seq.query(
+        `SELECT status, "paymentState", "shippingAmount" FROM orders WHERE id = :orderId;`,
+        { replacements: { orderId } }
+      );
+      assert.equal(histOrder.status, 'PAID');
+      assert.equal(histOrder.paymentState, null);
+      assert.equal(histOrder.shippingAmount, null);
+
+      const [[histCart]] = await seq.query(`SELECT id FROM carts WHERE id = :ownerlessCartId;`, {
+        replacements: { ownerlessCartId },
+      });
+      assert.equal(histCart.id, ownerlessCartId);
+
+      // Constraint remains active for new writes even when historical ownerless row was preserved
+      await assert.rejects(
+        () =>
+          seq.query(
+            `INSERT INTO carts (id, "userId", "guestId", "createdAt", "updatedAt")
+             VALUES (:id, NULL, NULL, NOW(), NOW());`,
+            { replacements: { id: crypto.randomUUID() } }
+          ),
+        (err) => err.parent?.constraint === 'carts_owner_exclusive_chk'
+      );
+
+      // order_items_immutable_snapshot_trg prevents tampering with financial snapshot columns
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE order_items SET "priceAtPurchase" = 1.00 WHERE id = :orderItemId;`,
+            { replacements: { orderItemId } }
+          ),
+        /immutable/i
+      );
+
+      const [[fkRow]] = await seq.query(
+        `SELECT confdeltype FROM pg_constraint WHERE conname = 'carts_userId_fkey';`
+      );
+      assert.equal(fkRow?.confdeltype, 'c');
     } finally {
       await seq.close();
     }
