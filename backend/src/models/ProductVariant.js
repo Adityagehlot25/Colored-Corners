@@ -70,6 +70,11 @@ const ProductVariant = sequelize.define(
         fields: ['productId', 'combinationKey'],
         name: 'product_variants_product_id_combination_key_key',
       },
+      {
+        unique: true,
+        fields: ['productId', 'id'],
+        name: 'product_variants_product_id_id_key',
+      },
     ],
   }
 );

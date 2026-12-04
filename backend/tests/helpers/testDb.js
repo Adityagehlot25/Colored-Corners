@@ -148,11 +148,54 @@ const { runMigrations } = require('../../src/migrations/migrator');
 const { generateToken } = require('../../src/utils/jwt');
 const { app } = require('../../server');
 
-function assertIsolatedTestDatabase() {
-  const dbName = sequelize.config?.database || '';
-  if (!dbName.endsWith('_test')) {
+const FORBIDDEN_NON_TEST_DATABASES = new Set([
+  'colored_corners_dev_v2',
+  'colored_corners',
+  'postgres',
+  'template0',
+  'template1',
+]);
+
+function assertIsolatedTestDatabase(targetSequelize = sequelize) {
+  if (process.env.NODE_ENV !== 'test') {
     throw new Error(
-      `SAFETY ABORT: Refusing to run tests against non-test database "${dbName}".`
+      `SAFETY ABORT: Refusing destructive test DB operation when NODE_ENV="${process.env.NODE_ENV}".`
+    );
+  }
+
+  const dbName = targetSequelize.config?.database || '';
+  const host = targetSequelize.config?.host || '';
+
+  if (
+    !dbName ||
+    FORBIDDEN_NON_TEST_DATABASES.has(dbName) ||
+    !/^colored_corners[a-z0-9_]*_test$/i.test(dbName)
+  ) {
+    throw new Error(
+      `SAFETY ABORT: Refusing to run tests against non-isolated database "${dbName}".`
+    );
+  }
+
+  if (host && host !== '127.0.0.1' && host !== 'localhost') {
+    throw new Error(
+      `SAFETY ABORT: Refusing to run destructive test operations against non-local host "${host}".`
+    );
+  }
+
+  return dbName;
+}
+
+async function verifyLiveIsolatedDatabaseConnection(targetSequelize = sequelize) {
+  const expectedDb = assertIsolatedTestDatabase(targetSequelize);
+  const [rows] = await targetSequelize.query('SELECT current_database() AS db;');
+  const actualDb = rows?.[0]?.db || '';
+  if (
+    actualDb !== expectedDb ||
+    FORBIDDEN_NON_TEST_DATABASES.has(actualDb) ||
+    !/^colored_corners[a-z0-9_]*_test$/i.test(actualDb)
+  ) {
+    throw new Error(
+      `SAFETY ABORT: Live connection target "${actualDb}" does not match isolated test database "${expectedDb}".`
     );
   }
 }
@@ -160,16 +203,19 @@ function assertIsolatedTestDatabase() {
 async function ensureTestSchema() {
   assertIsolatedTestDatabase();
   await sequelize.authenticate();
+  await verifyLiveIsolatedDatabaseConnection();
   await runMigrations(sequelize);
 }
 
 async function resetTestData() {
   assertIsolatedTestDatabase();
+  await verifyLiveIsolatedDatabaseConnection();
   emailLog.length = 0;
   customSendEmailHandler = null;
   resetStorageMock();
   await sequelize.query(`
     TRUNCATE TABLE
+      "inventory_reservations",
       "reviews",
       "cart_items",
       "carts",
@@ -293,6 +339,7 @@ module.exports = {
   setStorageServiceOverrides,
   resetStorageMock,
   assertIsolatedTestDatabase,
+  verifyLiveIsolatedDatabaseConnection,
   ensureTestSchema,
   resetTestData,
   startTestHttpServer,

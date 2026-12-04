@@ -7,22 +7,22 @@ const {
   OrderItem,
   CartItem,
   Review,
+  InventoryReservation,
 } = require('../models');
 const {
   INVENTORY_MODES,
   MAX_VARIANTS_PER_PRODUCT,
   MAX_IMAGES_PER_PRODUCT,
   MAX_IMAGE_URL_LENGTH,
-  MAX_PG_INT,
 } = require('../constants/productConstants');
 const {
   IMAGE_STATES,
   IMAGE_MODES,
 } = require('../constants/mediaConstants');
+const { RESERVATION_STATES } = require('../constants/commerceConstants');
 const { safelyDeletePendingImages } = require('./mediaService');
 const {
   isValidUuid,
-  comparePriceStrings,
   validateVariantAttributeConsistency,
   validateCreateProductPayload,
   validateUpdateVariantManagedProductPayload,
@@ -34,44 +34,62 @@ const {
   extractBaseCodeFromParentSku,
   generateVariantSku,
 } = require('../utils/skuGenerator');
-
-class AppError extends Error {
-  constructor(status, message, { committed = false } = {}) {
-    super(message);
-    this.status = status;
-    this.isAppError = true;
-    this.committed = committed;
-  }
-}
+const { AppError } = require('../utils/appError');
+const { computeDerivedParentMetrics } = require('../utils/productMetrics');
 
 const MAX_AUTO_SKU_RETRIES = 5;
 
-function computeDerivedParentMetrics(variants) {
-  const activeVariants = variants.filter((v) => v.isActive !== false);
-  const pricePool = activeVariants.length > 0 ? activeVariants : variants;
+function areVariantAttributesIdentical(a, b) {
+  const objA = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+  const objB = b && typeof b === 'object' && !Array.isArray(b) ? b : {};
+  const keysA = Object.keys(objA).sort();
+  const keysB = Object.keys(objB).sort();
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key, idx) => key === keysB[idx] && objA[key] === objB[key]);
+}
 
-  let minPrice = pricePool[0].price;
-  for (const variant of pricePool) {
-    if (comparePriceStrings(variant.price, minPrice) < 0) {
-      minPrice = variant.price;
-    }
+async function assertVariantsDeletableInTransaction({ variantIds, transaction }) {
+  if (!Array.isArray(variantIds) || variantIds.length === 0) return;
+
+  const heldReservationCount = await InventoryReservation.count({
+    where: {
+      variantId: { [Op.in]: variantIds },
+      state: RESERVATION_STATES.HELD,
+    },
+    transaction,
+  });
+  if (heldReservationCount > 0) {
+    throw new AppError(
+      409,
+      'Cannot permanently delete one or more variants because they have active checkout inventory reservations. Wait for checkout to finish or expire, or disable the variant instead.'
+    );
   }
 
-  let totalStock = 0;
-  for (const variant of activeVariants) {
-    totalStock += Number(variant.stock);
-    if (!Number.isSafeInteger(totalStock) || totalStock > MAX_PG_INT) {
-      throw new AppError(
-        400,
-        `Total available stock across enabled variants cannot exceed ${MAX_PG_INT}.`
-      );
-    }
+  const orderCount = await OrderItem.count({
+    where: { variantId: { [Op.in]: variantIds } },
+    transaction,
+  });
+  const totalReservationCount = await InventoryReservation.count({
+    where: { variantId: { [Op.in]: variantIds } },
+    transaction,
+  });
+  if (orderCount > 0 || totalReservationCount > 0) {
+    throw new AppError(
+      409,
+      'Cannot permanently delete one or more variants because they are referenced by existing orders. Disable the variant instead to preserve order history.'
+    );
   }
 
-  return {
-    price: minPrice,
-    pStock: totalStock,
-  };
+  const cartCount = await CartItem.count({
+    where: { variantId: { [Op.in]: variantIds } },
+    transaction,
+  });
+  if (cartCount > 0) {
+    throw new AppError(
+      409,
+      'Cannot permanently delete one or more variants because they are currently in customer baskets. Disable the variant instead so existing basket lines are not broken.'
+    );
+  }
 }
 
 function mergeFacetsSafely(existingFacets, facetsPatch) {
@@ -511,8 +529,28 @@ async function updateManagedProduct({
         where: { productId: product.id },
         transaction,
         lock: transaction.LOCK.UPDATE,
-        order: [['createdAt', 'ASC']],
+        order: [['id', 'ASC']],
       });
+
+      const heldReservations = await InventoryReservation.findAll({
+        where: {
+          productId: product.id,
+          state: RESERVATION_STATES.HELD,
+        },
+        order: [['id', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      const heldQtyByVariantId = new Map();
+      for (const reservation of heldReservations) {
+        if (reservation.variantId) {
+          heldQtyByVariantId.set(
+            reservation.variantId,
+            (heldQtyByVariantId.get(reservation.variantId) || 0) + Number(reservation.quantity)
+          );
+        }
+      }
 
       const existingById = new Map(existingVariants.map((v) => [v.id, v]));
       const removeSet = new Set(removeVariantIds);
@@ -521,6 +559,18 @@ async function updateManagedProduct({
         if (!existingById.has(removeId)) {
           await transaction.rollback();
           throw new AppError(404, 'Variant not found for this product.');
+        }
+      }
+
+      if (removeSet.size > 0) {
+        try {
+          await assertVariantsDeletableInTransaction({
+            variantIds: Array.from(removeSet),
+            transaction,
+          });
+        } catch (conflictErr) {
+          await transaction.rollback();
+          throw conflictErr;
         }
       }
 
@@ -549,6 +599,31 @@ async function updateManagedProduct({
         const nextStock = patch && patch.stock !== undefined ? patch.stock : existing.stock;
         const nextIsActive = patch && patch.isActive !== undefined ? patch.isActive : existing.isActive;
         const nextSku = patch && patch.sku !== undefined ? patch.sku : existing.sku;
+
+        const heldQty = heldQtyByVariantId.get(existing.id) || 0;
+        if (heldQty > 0) {
+          if (Number(nextStock) < heldQty) {
+            await transaction.rollback();
+            throw new AppError(
+              409,
+              `Cannot reduce stock for variant "${existing.sku}" to ${nextStock} because ${heldQty} unit(s) are currently reserved in active checkouts.`
+            );
+          }
+
+          const attrsChanged =
+            patch &&
+            patch.attributes !== undefined &&
+            (patch.combinationKey !== existing.combinationKey ||
+              !areVariantAttributesIdentical(patch.attributes, existing.attributes));
+          const skuChanged = patch && patch.sku !== undefined && patch.sku !== existing.sku;
+          if (attrsChanged || skuChanged) {
+            await transaction.rollback();
+            throw new AppError(
+              409,
+              `Cannot change attributes or SKU of variant "${existing.sku}" while ${heldQty} unit(s) are currently reserved in active checkouts.`
+            );
+          }
+        }
 
         if (patch && patch.sku !== undefined && patch.sku !== existing.sku) {
           customSkusToVerify.push(patch.sku);
@@ -775,6 +850,39 @@ async function updateManagedProduct({
         });
       }
 
+      const heldLegacyReservations = await InventoryReservation.findAll({
+        where: {
+          productId: product.id,
+          variantId: null,
+          state: RESERVATION_STATES.HELD,
+        },
+        order: [['id', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      const heldLegacyQty = heldLegacyReservations.reduce(
+        (sum, r) => sum + Number(r.quantity),
+        0
+      );
+
+      if (heldLegacyQty > 0) {
+        if (updates.pStock !== undefined && Number(updates.pStock) < heldLegacyQty) {
+          await transaction.rollback();
+          throw new AppError(
+            409,
+            `Cannot reduce stock to ${updates.pStock} because ${heldLegacyQty} unit(s) are currently reserved in active checkouts.`
+          );
+        }
+        if (updates.sku !== undefined && updates.sku !== product.sku) {
+          await transaction.rollback();
+          throw new AppError(
+            409,
+            `Cannot change SKU while ${heldLegacyQty} unit(s) are currently reserved in active checkouts.`
+          );
+        }
+      }
+
       if (updates.name !== undefined) product.name = updates.name;
       if (updates.desc !== undefined) product.desc = updates.desc;
       if (updates.sku !== undefined) product.sku = updates.sku;
@@ -833,6 +941,17 @@ async function updateManagedProduct({
       throw new AppError(409, 'A product or variant with this SKU already exists.');
     }
 
+    if (
+      error.name === 'SequelizeForeignKeyConstraintError' ||
+      error.parent?.code === '23503' ||
+      error.parent?.code === '23001'
+    ) {
+      throw new AppError(
+        409,
+        'Cannot permanently delete one or more variants because they are referenced by cart, order, or reservation records. Disable the variant instead.'
+      );
+    }
+
     throw error;
   }
 
@@ -884,17 +1003,29 @@ async function deleteManagedProduct({ productId, sellerId }) {
       );
     }
 
-    // With ON DELETE RESTRICT foreign keys and FOR UPDATE on the parent product,
-    // concurrent inserts into order_items/cart_items/reviews block until commit/rollback.
+    // Lock variants in deterministic id ASC order before checking protected dependencies
+    await ProductVariant.findAll({
+      where: { productId: product.id },
+      order: [['id', 'ASC']],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    // With ON DELETE RESTRICT foreign keys and FOR UPDATE on the parent product & variants,
+    // concurrent inserts into order_items/cart_items/reviews/inventory_reservations block until commit/rollback.
     const orderCount = await OrderItem.count({ where: { productId: product.id }, transaction });
     const cartCount = await CartItem.count({ where: { productId: product.id }, transaction });
     const reviewCount = await Review.count({ where: { productId: product.id }, transaction });
+    const reservationCount = await InventoryReservation.count({
+      where: { productId: product.id },
+      transaction,
+    });
 
-    if (orderCount > 0 || cartCount > 0 || reviewCount > 0) {
+    if (orderCount > 0 || cartCount > 0 || reviewCount > 0 || reservationCount > 0) {
       await transaction.rollback();
       throw new AppError(
         409,
-        'Cannot permanently delete product because it has protected order, cart, or review records. Keep it unpublished as DRAFT instead.'
+        'Cannot permanently delete product because it has protected order, reservation, cart, or review records. Keep it unpublished as DRAFT instead.'
       );
     }
 
@@ -938,7 +1069,11 @@ async function deleteManagedProduct({ productId, sellerId }) {
       throw error;
     }
 
-    if (error.name === 'SequelizeForeignKeyConstraintError' || error.parent?.code === '23503') {
+    if (
+      error.name === 'SequelizeForeignKeyConstraintError' ||
+      error.parent?.code === '23503' ||
+      error.parent?.code === '23001'
+    ) {
       throw new AppError(
         409,
         'Cannot permanently delete product because it is referenced by protected records. Unpublish to DRAFT instead.'

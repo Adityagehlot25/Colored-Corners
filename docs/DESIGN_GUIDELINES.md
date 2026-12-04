@@ -68,5 +68,12 @@ Coloured Corners uses a **Warm Boutique Cream** aesthetic:
 
 ## 5. Legacy Styling Inconsistencies (Do Not Replicate)
 
-- `frontend/src/pages/Profile.jsx`, `frontend/src/pages/AdminDashboard.jsx`, `frontend/src/pages/Checkout.jsx`, and the preserved order-management panel (`frontend/src/pages/seller/SellerOrdersPage.jsx`) retain the older `#0A0A0A` dark theme. `SellerOrdersPage.jsx` is intentionally isolated inside a dark card container within the Warm Boutique Cream workspace until `Phase 6` visual standardization.
+- `frontend/src/pages/Profile.jsx`, `frontend/src/pages/AdminDashboard.jsx`, `frontend/src/pages/Checkout.jsx`, `frontend/src/pages/OrderHistory.jsx`, and the preserved order-management panel (`frontend/src/pages/seller/SellerOrdersPage.jsx`) retain the older `#0A0A0A` dark theme. `SellerOrdersPage.jsx` is intentionally isolated inside a dark card container within the Warm Boutique Cream workspace until `Phase 6` visual standardization.
 - `frontend/src/sharedStyles.js` is an unused legacy inline-style file and should not be imported in new components.
+
+---
+
+## 6. Functional-First, Designer-Led Visual Refinement Policy (`ADR-025`)
+
+- During Phase 4 functional commerce milestones (`4B`–`4D`), prioritize **correct functionality, security, maintainability, and usability** over pixel-perfect visual polish.
+- Build functional, responsive, Warm-Boutique-Cream-consistent rough interfaces for customer variant selection, cart, checkout, and fulfillment views while keeping presentation components cleanly separated from business logic and API/domain helpers so Phase 6 designer-led visual refinement can restyle views without architectural rewrites.

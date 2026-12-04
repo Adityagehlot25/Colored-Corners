@@ -39,6 +39,10 @@ exports.deductStockAtomically = async (orderId) => {
         throw new Error(`Product ${item.productId} no longer exists.`);
       }
 
+      if (item.variantId !== null && item.variantId !== undefined) {
+        throw new Error(`Order item ${item.id} references a variant and cannot be deducted by legacy inventory service.`);
+      }
+
       if (product.inventoryMode !== INVENTORY_MODES.LEGACY) {
         throw new Error(`Product ${product.name} uses variants and cannot be deducted by legacy inventory service.`);
       }

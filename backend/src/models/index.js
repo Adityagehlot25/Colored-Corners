@@ -10,6 +10,7 @@ const OrderItem = require('./OrderItem');
 const Cart = require('./Cart');
 const CartItem = require('./CartItem');
 const Review = require('./Review');
+const InventoryReservation = require('./InventoryReservation');
 
 // 2. Define Relationships (The Associations)
 
@@ -24,6 +25,10 @@ OrderItem.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 // Product <-> OrderItem (One-to-Many, protected against destructive product deletion cascades)
 Product.hasMany(OrderItem, { foreignKey: 'productId', as: 'orderItems', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 OrderItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
+
+// ProductVariant <-> OrderItem (One-to-Many, protected against destructive variant deletion)
+ProductVariant.hasMany(OrderItem, { foreignKey: 'variantId', as: 'orderItems', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+OrderItem.belongsTo(ProductVariant, { foreignKey: 'variantId', as: 'variant' });
 
 // Product <-> ProductVariant (One-to-Many)
 Product.hasMany(ProductVariant, { foreignKey: 'productId', as: 'variants', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
@@ -51,6 +56,24 @@ CartItem.belongsTo(Cart, { foreignKey: 'cartId', as: 'cart' });
 Product.hasMany(CartItem, { foreignKey: 'productId', as: 'cartItemDetails', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 CartItem.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
 
+// A CartItem optionally belongs to a ProductVariant (protected against variant deletion)
+ProductVariant.hasMany(CartItem, { foreignKey: 'variantId', as: 'cartItems', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+CartItem.belongsTo(ProductVariant, { foreignKey: 'variantId', as: 'variant' });
+
+// --- Inventory Reservation Relationships ---
+
+Order.hasMany(InventoryReservation, { foreignKey: 'orderId', as: 'reservations', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+InventoryReservation.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+OrderItem.hasOne(InventoryReservation, { foreignKey: 'orderItemId', as: 'reservation', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+InventoryReservation.belongsTo(OrderItem, { foreignKey: 'orderItemId', as: 'orderItem' });
+
+Product.hasMany(InventoryReservation, { foreignKey: 'productId', as: 'reservations', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+InventoryReservation.belongsTo(Product, { foreignKey: 'productId', as: 'product' });
+
+ProductVariant.hasMany(InventoryReservation, { foreignKey: 'variantId', as: 'reservations', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
+InventoryReservation.belongsTo(ProductVariant, { foreignKey: 'variantId', as: 'variant' });
+
 // --- Review Relationships ---
 
 // Product <-> Review (One-to-Many, protected against destructive product deletion cascades)
@@ -73,4 +96,5 @@ module.exports = {
   Cart,
   CartItem,
   Review,
+  InventoryReservation,
 };

@@ -1,25 +1,46 @@
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 const { Sequelize } = require('sequelize');
 
-const { runMigrations, getMigrationStatus, assertNoPendingMigrations } = require('../../src/migrations/migrator');
+const {
+  getMigrationFiles,
+  runMigrations,
+  getMigrationStatus,
+  assertNoPendingMigrations,
+} = require('../../src/migrations/migrator');
 
 const ADMIN_URL = 'postgres://sidchauhan@127.0.0.1:5432/postgres';
 const FRESH_DB = 'colored_corners_mig_fresh_test';
 const LEGACY_DB = 'colored_corners_mig_legacy_test';
+const PHASE3_DB = 'colored_corners_mig_phase3_test';
+const ALLOWED_MIGRATION_TEST_DBS = new Set([FRESH_DB, LEGACY_DB, PHASE3_DB]);
+
+function assertSafeMigrationDbName(dbName) {
+  if (!ALLOWED_MIGRATION_TEST_DBS.has(dbName)) {
+    throw new Error(`SAFETY ABORT: Refusing to drop/recreate non-allowlisted test DB "${dbName}".`);
+  }
+}
 
 async function recreateTestDb(adminSeq, dbName) {
+  assertSafeMigrationDbName(dbName);
+  const [[meta]] = await adminSeq.query('SELECT current_database() AS db;');
+  assert.equal(meta.db, 'postgres');
   await adminSeq.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`);
   await adminSeq.query(`CREATE DATABASE "${dbName}";`);
 }
 
 async function dropTestDb(adminSeq, dbName) {
+  assertSafeMigrationDbName(dbName);
   await adminSeq.query(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE);`);
 }
 
-describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () => {
+describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databases)', () => {
   let adminSeq;
+  const expectedMigrationFiles = getMigrationFiles();
 
   before(async () => {
     adminSeq = new Sequelize(ADMIN_URL, { dialect: 'postgres', logging: false });
@@ -29,10 +50,17 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
   after(async () => {
     await dropTestDb(adminSeq, FRESH_DB);
     await dropTestDb(adminSeq, LEGACY_DB);
+    await dropTestDb(adminSeq, PHASE3_DB);
     await adminSeq.close();
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
+    assert.equal(expectedMigrationFiles.length, 4);
+    assert.equal(
+      expectedMigrationFiles[3],
+      '202612040004_phase4a_variant_commerce_foundation.js'
+    );
+
     await recreateTestDb(adminSeq, FRESH_DB);
     const freshSeq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${FRESH_DB}`, {
       dialect: 'postgres',
@@ -42,18 +70,18 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
     try {
       const beforeStatus = await getMigrationStatus(freshSeq);
       assert.equal(beforeStatus.applied.length, 0);
-      assert.equal(beforeStatus.pending.length, 3);
+      assert.equal(beforeStatus.pending.length, expectedMigrationFiles.length);
 
       // Production safety guard must refuse boot when pending migrations exist
       await assert.rejects(() => assertNoPendingMigrations(freshSeq), /Pending database migrations detected/);
 
       const firstRun = await runMigrations(freshSeq);
-      assert.equal(firstRun.executed.length, 3);
+      assert.equal(firstRun.executed.length, expectedMigrationFiles.length);
 
       // Repeat invocation must be safe no-op
       const secondRun = await runMigrations(freshSeq);
       assert.equal(secondRun.executed.length, 0);
-      assert.equal(secondRun.alreadyApplied.length, 3);
+      assert.equal(secondRun.alreadyApplied.length, expectedMigrationFiles.length);
 
       await assertNoPendingMigrations(freshSeq);
 
@@ -69,6 +97,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
         'product_images',
         'orders',
         'order_items',
+        'inventory_reservations',
         'carts',
         'cart_items',
         'reviews',
@@ -174,6 +203,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
           "createdAt" TIMESTAMPTZ NOT NULL,
           "updatedAt" TIMESTAMPTZ NOT NULL
         );
+        CREATE UNIQUE INDEX "legacy_custom_cart_prod_uidx" ON "cart_items" ("cartId", "productId");
         CREATE TABLE "reviews" (
           "id" UUID PRIMARY KEY,
           "productId" UUID NOT NULL REFERENCES "products"("id") ON UPDATE CASCADE ON DELETE CASCADE,
@@ -234,7 +264,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
 
       // Run migrations on populated legacy database
       const run1 = await runMigrations(legacySeq);
-      assert.equal(run1.executed.length, 3);
+      assert.equal(run1.executed.length, expectedMigrationFiles.length);
 
       // Repeat run must be safe no-op
       const run2 = await runMigrations(legacySeq);
@@ -258,18 +288,36 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
       assert.equal(sellers[0].role, 'SELLER');
       assert.equal(sellers[0].isApprovedSeller, false);
 
-      const [orderItemRows] = await legacySeq.query(`SELECT count(*)::int AS cnt FROM order_items WHERE "productId" = :pid;`, {
+      const [orders] = await legacySeq.query(`SELECT * FROM orders WHERE id = :oid;`, {
+        replacements: { oid: legacyOrderId },
+      });
+      assert.equal(orders[0].amount, '1299.50');
+      assert.equal(orders[0].shippingAmount, null);
+
+      const [orderItemRows] = await legacySeq.query(`SELECT * FROM order_items WHERE "productId" = :pid;`, {
         replacements: { pid: legacyProductId },
       });
-      const [cartItemRows] = await legacySeq.query(`SELECT count(*)::int AS cnt FROM cart_items WHERE "productId" = :pid;`, {
+      const [cartItemRows] = await legacySeq.query(`SELECT * FROM cart_items WHERE "productId" = :pid;`, {
         replacements: { pid: legacyProductId },
       });
       const [reviewRows] = await legacySeq.query(`SELECT count(*)::int AS cnt FROM reviews WHERE "productId" = :pid;`, {
         replacements: { pid: legacyProductId },
       });
-      assert.equal(orderItemRows[0].cnt, 1);
-      assert.equal(cartItemRows[0].cnt, 1);
+      assert.equal(orderItemRows.length, 1);
+      assert.equal(orderItemRows[0].variantId, null);
+      assert.equal(orderItemRows[0].productNameAtPurchase, null);
+      assert.equal(cartItemRows.length, 1);
+      assert.equal(cartItemRows[0].variantId, null);
       assert.equal(reviewRows[0].cnt, 1);
+
+      // Verify legacy custom-named cart index dropped & partial unique indexes created
+      const [cartIndexes] = await legacySeq.query(`
+        SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'cart_items';
+      `);
+      const cartIndexNames = cartIndexes.map((r) => r.indexname);
+      assert.equal(cartIndexNames.includes('legacy_custom_cart_prod_uidx'), false);
+      assert.equal(cartIndexNames.includes('cart_items_cart_product_legacy_uidx'), true);
+      assert.equal(cartIndexNames.includes('cart_items_cart_variant_uidx'), true);
 
       // Verify FK actions upgraded to RESTRICT ('r')
       const [fks] = await legacySeq.query(`
@@ -283,6 +331,150 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
       }
     } finally {
       await legacySeq.close();
+    }
+  });
+
+  it('upgrades a populated Phase 3 database (001-003) cleanly to Phase 4A without altering historical records', async () => {
+    await recreateTestDb(adminSeq, PHASE3_DB);
+    const phase3Seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${PHASE3_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      const pre4Run = await runMigrations(phase3Seq, {
+        onlyFiles: expectedMigrationFiles.slice(0, 3),
+      });
+      assert.equal(pre4Run.executed.length, 3);
+
+      // Populate Phase 3 data across users, legacy + variant products, variants, images, carts, orders
+      const sellerId = crypto.randomUUID();
+      const customerId = crypto.randomUUID();
+      const legacyProdId = crypto.randomUUID();
+      const variantProdId = crypto.randomUUID();
+      const variantId = crypto.randomUUID();
+      const imageId = crypto.randomUUID();
+      const cartId = crypto.randomUUID();
+      const orderId = crypto.randomUUID();
+      const orderItemId = crypto.randomUUID();
+
+      await phase3Seq.query(
+        `INSERT INTO users (id, email, role, "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES (:sellerId, 'p3_seller@test.local', 'SELLER', 'VERIFIED', true, NOW(), NOW()),
+                (:custId, 'p3_cust@test.local', 'CUSTOMER', 'VERIFIED', false, NOW(), NOW());`,
+        { replacements: { sellerId, custId: customerId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO products (id, "sellerId", sku, name, price, "pStock", status, category, "isPre", "inventoryMode", "imageMode", imgs, "createdAt", "updatedAt")
+         VALUES (:legId, :sellerId, 'LEG-P3-01', 'Phase 3 Legacy Mug', 350.00, 5, 'ACTIVE', 'Tableware', false, 'LEGACY', 'LEGACY', ARRAY['https://example.com/mug.jpg'], NOW(), NOW()),
+                (:varProdId, :sellerId, 'PRD-BD-P30001', 'Phase 3 Draft Quilt', 1999.00, 8, 'DRAFT', 'Beddings', false, 'VARIANT', 'MANAGED', ARRAY['https://res.cloudinary.com/demo/image/upload/v1/coloured-corners/test/products/p3.png'], NOW(), NOW());`,
+        { replacements: { legId: legacyProdId, varProdId: variantProdId, sellerId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO product_variants (id, "productId", sku, attributes, "combinationKey", price, stock, "isActive", "createdAt", "updatedAt")
+         VALUES (:vid, :varProdId, 'BD-P3-SAG', '{"color":"Sage"}'::jsonb, '[["color","sage"]]', 1999.00, 8, true, NOW(), NOW());`,
+        { replacements: { vid: variantId, varProdId: variantProdId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO product_images (id, "uploadedBy", "productId", "sortOrder", "assetId", "publicId", "secureUrl", state, "createdAt", "updatedAt")
+         VALUES (:imgId, :sellerId, :varProdId, 0, 'p3-asset-1', 'coloured-corners/test/products/p3', 'https://res.cloudinary.com/demo/image/upload/v1/coloured-corners/test/products/p3.png', 'ATTACHED', NOW(), NOW());`,
+        { replacements: { imgId: imageId, sellerId, varProdId: variantProdId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO carts (id, "userId", "createdAt", "updatedAt") VALUES (:cid, :custId, NOW(), NOW());`,
+        { replacements: { cid: cartId, custId: customerId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO cart_items (id, "cartId", "productId", quantity, "createdAt", "updatedAt") VALUES (:id, :cid, :legId, 2, NOW(), NOW());`,
+        { replacements: { id: crypto.randomUUID(), cid: cartId, legId: legacyProdId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO orders (id, "userId", amount, subtotal, "taxAmount", "discountAmount", status, "createdAt", "updatedAt")
+         VALUES (:oid, :custId, 700.00, 0, 0, 0, 'PAID', NOW(), NOW());`,
+        { replacements: { oid: orderId, custId: customerId } }
+      );
+      await phase3Seq.query(
+        `INSERT INTO order_items (id, "orderId", "productId", quantity, "priceAtPurchase", "createdAt", "updatedAt")
+         VALUES (:oiId, :oid, :legId, 2, 350.00, NOW(), NOW());`,
+        { replacements: { oiId: orderItemId, oid: orderId, legId: legacyProdId } }
+      );
+
+      // Apply migration 004
+      const upgradeRun = await runMigrations(phase3Seq);
+      assert.deepEqual(upgradeRun.executed, [
+        '202612040004_phase4a_variant_commerce_foundation.js',
+      ]);
+
+      // Verify all records preserved intact without fabricated shipping/variant/snapshot data
+      const [[orderRow]] = await phase3Seq.query(`SELECT * FROM orders WHERE id = :oid;`, {
+        replacements: { oid: orderId },
+      });
+      assert.equal(orderRow.amount, '700.00');
+      assert.equal(orderRow.shippingAmount, null);
+
+      const [[oiRow]] = await phase3Seq.query(`SELECT * FROM order_items WHERE id = :oiId;`, {
+        replacements: { oiId: orderItemId },
+      });
+      assert.equal(oiRow.variantId, null);
+      assert.equal(oiRow.priceAtPurchase, '350.00');
+      assert.equal(oiRow.productNameAtPurchase, null);
+
+      const [[ciRow]] = await phase3Seq.query(`SELECT * FROM cart_items WHERE "cartId" = :cid;`, {
+        replacements: { cid: cartId },
+      });
+      assert.equal(ciRow.variantId, null);
+      assert.equal(ciRow.quantity, 2);
+
+      const [[imgRow]] = await phase3Seq.query(`SELECT * FROM product_images WHERE id = :imgId;`, {
+        replacements: { imgId: imageId },
+      });
+      assert.equal(imgRow.state, 'ATTACHED');
+    } finally {
+      await phase3Seq.close();
+    }
+  });
+
+  it('rolls back schema changes and SequelizeMeta cleanly when a migration fails mid-transaction', async () => {
+    await recreateTestDb(adminSeq, FRESH_DB);
+    const rollbackSeq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${FRESH_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    const tmpFailDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-fail-mig-'));
+    try {
+      await runMigrations(rollbackSeq);
+
+      fs.writeFileSync(
+        path.join(tmpFailDir, '999999999999_failing_probe.js'),
+        `module.exports = {
+          async up({ queryInterface, transaction }) {
+            await queryInterface.sequelize.query(
+              'CREATE TABLE "public"."mig_rollback_probe" ("id" UUID PRIMARY KEY);',
+              { transaction }
+            );
+            throw new Error('Simulated mid-migration failure');
+          },
+        };`
+      );
+
+      await assert.rejects(
+        () => runMigrations(rollbackSeq, { stepsDir: tmpFailDir }),
+        /Simulated mid-migration failure/
+      );
+
+      const [[probeCheck]] = await rollbackSeq.query(
+        `SELECT to_regclass('public."mig_rollback_probe"') AS reg;`
+      );
+      assert.equal(probeCheck.reg, null);
+
+      const [metaRows] = await rollbackSeq.query(
+        `SELECT "name" FROM "SequelizeMeta" WHERE "name" = '999999999999_failing_probe.js';`
+      );
+      assert.equal(metaRows.length, 0);
+    } finally {
+      fs.rmSync(tmpFailDir, { recursive: true, force: true });
+      await rollbackSeq.close();
     }
   });
 
@@ -306,7 +498,7 @@ describe('Migration Verification Tests (Isolated Fresh & Legacy Databases)', () 
       ]);
 
       const totalExecuted = resA.executed.length + resB.executed.length;
-      assert.equal(totalExecuted, 3, 'Exactly one runner should execute each migration');
+      assert.equal(totalExecuted, expectedMigrationFiles.length, 'Exactly one runner should execute each migration');
 
       // Verify session advisory lock 63918274 is completely released across all sessions
       const [locks] = await adminSeq.query(`

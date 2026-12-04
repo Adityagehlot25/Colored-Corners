@@ -37,6 +37,15 @@ const Order = sequelize.define('Order', {
     allowNull: false,
     defaultValue: 0.00
   },
+  shippingAmount: {
+    type: DataTypes.DECIMAL(10, 2),
+    allowNull: true,
+    defaultValue: null,
+    validate: {
+      isDecimal: true,
+      min: 0,
+    },
+  },
   couponCode: {
     type: DataTypes.STRING,
     allowNull: true

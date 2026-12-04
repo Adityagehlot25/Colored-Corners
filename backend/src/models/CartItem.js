@@ -1,4 +1,4 @@
-const { DataTypes } = require('sequelize');
+const { DataTypes, Op } = require('sequelize');
 const sequelize = require('../config/database');
 
 const CartItem = sequelize.define('CartItem', {
@@ -17,19 +17,41 @@ const CartItem = sequelize.define('CartItem', {
     type: DataTypes.UUID, 
     allowNull: false 
   },
+  // Links to a specific ProductVariant (NULL for legacy product lines)
+  variantId: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    defaultValue: null,
+  },
   // How many they want to buy
   quantity: { 
     type: DataTypes.INTEGER, 
     allowNull: false,
-    defaultValue: 1
+    defaultValue: 1,
+    validate: {
+      isInt: true,
+      min: 1,
+    },
   }
 }, {
   tableName: 'cart_items',
   indexes: [
     {
       unique: true,
-      fields: ['cartId', 'productId'] // Protects the DB from race-condition duplicate rows!
-    }
+      fields: ['cartId', 'productId'],
+      where: { variantId: null },
+      name: 'cart_items_cart_product_legacy_uidx',
+    },
+    {
+      unique: true,
+      fields: ['cartId', 'variantId'],
+      where: { variantId: { [Op.ne]: null } },
+      name: 'cart_items_cart_variant_uidx',
+    },
+    {
+      fields: ['variantId'],
+      name: 'cart_items_variant_id_idx',
+    },
   ]
 });
 

@@ -11,11 +11,11 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 ## Verification Baseline
 
-- **Verification Date:** `2026-12-03`
+- **Verification Date:** `2026-12-04`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `e5c2ecd606b1ba9880041e404056a55bf491b123` (*"feat: created initial storefront and deferred preorders and ratings"*)
-- **Local Working-Tree Scope:** Phase 1 Product Architecture and Secure Seller Backend Foundation (variant schema & constraints, versioned migrations, internal seller authorization & provisioning, transactional product/variant APIs, legacy compatibility safeguards, minimal frontend onboarding & `SellerDashboard.jsx` guards, 35 automated backend tests, and doc updates).
-- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041` captures deferred post-launch reactivation of product reviews. Phase 1 strictly excludes unrelated deferred fixes outside Phase 1 scope.
+- **Baseline Commit:** `fec48fd04a77a2a7681b5d0b3ffcacbeb31f3b2e`
+- **Local Working-Tree Scope:** Phase 4A Variant-Aware Commerce Foundation (Migration `004`, nullable `CartItem.variantId` + composite FK + partial unique indexes, `Order.shippingAmount`, `OrderItem.variantId` + immutable server-authoritative purchase snapshots, `InventoryReservation` accounting & cycle-free lock DAG, seller held-reservation/deletion protections, legacy cart/login/inventory safeguards, **93/93** backend tests across 18 suites, **21/21** frontend tests across 5 suites, and doc updates).
+- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-051` capture explicitly deferred Phase 4 post-launch scope. Phase 4A strictly excludes premature product publishing, customer checkout/payment activation, and deferred items.
 
 ---
 
@@ -52,7 +52,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 | [CC-002](#cc-002--separate-payment-confirmation-from-fulfillment-transitions) | Separate payment confirmation from fulfillment transitions | P0 | S | Verified Open | Release Blocker | Before enabling real payments or seller fulfillment |
 | [CC-003](#cc-003--payment-and-inventory-consistency) | Payment and inventory consistency | P0 | L | Verified Open | Release Blocker | Before enabling real payments |
 | [CC-004](#cc-004--server-side-checkout-input-validation) | Server-side checkout input validation | P0 | M | Verified Open | Release Blocker | Before enabling real payments |
-| [CC-005](#cc-005--refund-handling-following-successful-payment-and-failed-stock-deduction) | Refund handling after payment & failed stock deduction | P0 | L | Verified Open | Release Blocker | Before enabling real payments |
+| [CC-005](#cc-005--manual-refund-resolution-flagging-following-successful-payment-and-failed-stock-deduction) | Manual refund flagging after payment & failed stock deduction | P0 | L | Verified Open | Release Blocker | Before enabling real payments |
+| [CC-043](#cc-043--tax-gst-treatment-and-invoicing-compliance) | Tax / GST calculation and invoicing compliance | P0 | L | Conditional — Legal/Tax Finalization Required | Release Blocker | Before commercial launch |
+| [CC-044](#cc-044--live-razorpay-production-activation) | Live Razorpay production activation & merchant verification | P0 | M | Verified Open | Release Blocker | Before live customer payments |
 
 ### Detailed P0 Entries
 
@@ -84,12 +86,24 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Evidence:** `backend/src/controllers/paymentController.js` (`initiateCheckout`), `backend/src/routes/paymentRoutes.js`, `orderRoutes.js`, `OrderItem.js`, `Product.js`.
 - **Expected Outcome:** Reject malformed, empty, inactive-product, or invalid-quantity checkout payloads before creating orders.
 
-#### CC-005 — Refund handling following successful payment and failed stock deduction
+#### CC-005 — Manual refund resolution flagging following successful payment and failed stock deduction
 - **Severity:** P0 | **Benefit:** Very High | **Effort:** L | **Verification:** Verified Open | **Scheduling:** Release Blocker
-- **Release Gate:** Before enabling real payments.
-- **Issue:** When `deductStockAtomically` fails after payment capture, `verifyPayment` marks the order `CANCELLED` without initiating a Razorpay refund or recording a structured reconciliation/manual-refund workflow.
-- **Evidence & Cross-Ref:** `backend/src/controllers/paymentController.js`, `paymentService.js`, `inventoryService.js`, `Order.js`. See [CURRENT_STATE.md](./CURRENT_STATE.md#2-feature-status-matrix-verified) and [ROADMAP.md](./ROADMAP.md#2-known-bugs--incomplete-implementations-verified-in-code).
-- **Expected Outcome:** Captured payments that cannot be fulfilled are reliably refunded (automated or explicitly approved auditable manual process).
+- **Release Gate:** Before enabling real payments (`Phase 4C`).
+- **Issue:** When `deductStockAtomically` fails after payment capture, `verifyPayment` marks the order `CANCELLED` without preserving structured payment metadata or flagging the captured payment for manual owner refund resolution. Per `ADR-022`, automated Razorpay refund API initiation is deferred (`CC-047`), and the owner handles refunds externally; the application must never falsely claim a refund is completed.
+- **Evidence & Cross-Ref:** `backend/src/controllers/paymentController.js`, `paymentService.js`, `inventoryService.js`, `Order.js`, [DECISIONS.md ADR-022](./DECISIONS.md#adr-022-approved-phase-4-business--commerce-model-decisions).
+- **Expected Outcome:** Captured payments that cannot be fulfilled retain accurate payment records and are explicitly flagged for manual external refund resolution in Phase 4C.
+
+#### CC-043 — Tax / GST treatment and invoicing compliance
+- **Severity:** P0 | **Benefit:** Very High (regulatory and commercial launch compliance) | **Effort:** L | **Verification:** Conditional — Legal/Tax Finalization Required | **Scheduling:** Release Blocker
+- **Release Gate:** Mandatory before genuine commercial launch (separate from deferred Phase 4 development scope).
+- **Issue:** `Order.taxAmount` remains `0.00` during initial development (`Phase 4A`–`4E`). Deferring tax implementation for initial development is **not** a determination that products are tax-exempt. Actual GST classification, tax rates, and invoice requirements must be finalized and implemented before commercial launch.
+- **Files:** `backend/src/models/Order.js`, `backend/src/services/orderFinancialService.js`, `backend/src/controllers/paymentController.js`.
+
+#### CC-044 — Live Razorpay production activation
+- **Severity:** P0 | **Benefit:** Very High (enables genuine customer payments safely) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Release Blocker
+- **Release Gate:** Mandatory before genuine commercial launch and real money processing.
+- **Issue:** Application operates strictly in Razorpay Test Mode (`rzp_test_*`) through Phases 4A–4E. Live keys, merchant verification, production webhook secrets, and environment separation remain blocked until Phase 4C/4E verification and `CC-043` pass.
+- **Files:** `backend/src/services/paymentService.js`, `backend/src/controllers/paymentController.js`, `frontend/src/pages/Checkout.jsx`.
 
 ---
 
@@ -102,10 +116,10 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/paymentController.js`, `paymentService.js`, `paymentRoutes.js`, `Order.js`, `frontend/src/pages/Checkout.jsx`.
 
 #### CC-007 — End-to-end product variant persistence
-- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Verified Open (Phase 1 Backend Completed; Phase 4 Integration Remaining) | **Scheduling:** Active (Multi-Phase)
+- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Verified Open (`Phase 1` & `Phase 4A` Backend Foundation Completed; `Phase 4B`–`4D` Integration Remaining) | **Scheduling:** Active (Multi-Phase)
 - **Release Gate:** Before publishing variant-managed products or selling items with selectable variants.
-- **Issue:** Phase 1 establishes `ProductVariant` (`product_variants`), canonicalized JSONB attributes (`color`, `size`), `combinationKey` uniqueness, `inventoryMode` (`LEGACY` | `VARIANT`), and transactional seller CRUD APIs, while intentionally blocking `VARIANT` products from publishing and purchasing. `CartItem`, `OrderItem`, `cartController`, `paymentController`, `inventoryService`, `ProductDetail.jsx`, `CartSidebar.jsx`, and `Checkout.jsx` remain `productId`-only until Phase 4.
-- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `productService.js`, `CartItem.js`, `OrderItem.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`, `frontend/src/pages/ProductDetail.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
+- **Issue:** Phase 1 established `ProductVariant` (`product_variants`), canonicalized JSONB attributes (`color`, `size`), `combinationKey` uniqueness, `inventoryMode`, and seller CRUD APIs. Phase 4A added Migration `004`, nullable `variantId` + composite FKs + partial unique cart indexes on `CartItem` & `OrderItem`, immutable purchase snapshots (`orderFinancialService.js`), `InventoryReservation` accounting & cycle-free locking (`inventoryReservationService.js`), and seller held-reservation/deletion guards. Public `cartController`, `paymentController`, `ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`, and `OrderHistory.jsx` remain legacy-only until Phases 4B–4D.
+- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `CartItem.js`, `OrderItem.js`, `InventoryReservation.js`, `productService.js`, `inventoryReservationService.js`, `orderFinancialService.js`, `cartController.js`, `paymentController.js`, `frontend/src/pages/ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
 
 #### CC-008 — Pre-order inventory semantics
 - **Severity:** P1 | **Benefit:** High (correct handling of future-stock/made-to-order items) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
@@ -122,10 +136,10 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Resolution:** `productValidator.js` and `productService.js` enforce explicit editable-field allowlists and reject protected/unknown/prototype fields (`sellerId`, `inventoryMode`, rating aggregates, timestamps, parent `price`/`pStock`/`sku` on `VARIANT` products) with `400 Bad Request` across `POST /products` and `PUT /products/:id`.
 - **Files:** `backend/src/validators/productValidator.js`, `backend/src/services/productService.js`, `backend/src/controllers/productController.js`.
 
-#### CC-011 — Multi-seller fulfillment architecture
-- **Severity:** P1 | **Benefit:** Very High (independent per-seller shipment tracking if multi-seller) | **Effort:** XL | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** Launch operates under an internal single-team seller model rather than an open multi-vendor marketplace, reducing immediate multi-vendor split risk; `Order` still holds a single `status`, `carrier`, and `trackingId`. Revisit if multi-seller split shipments are introduced later.
-- **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `frontend/src/pages/SellerDashboard.jsx`, `OrderHistory.jsx`.
+#### CC-011 — Centralized internal staff fulfillment architecture
+- **Severity:** P1 | **Benefit:** Very High (centralized fulfillment across internal team products) | **Effort:** M | **Verification:** Decision Finalized (`ADR-022`) — Phase 4D Implementation Remaining | **Scheduling:** Planned (`Phase 4D`)
+- **Issue:** Owner finalized single-brand centralized fulfillment (`ADR-022`): customers may combine products created by different internal team members in one order, and explicitly authorized internal staff perform centralized order fulfillment rather than multi-vendor split shipments. `Order` retains one order-level status (`CC-001`, `CC-002` remain open until Phase 4D).
+- **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `OrderHistory.jsx`.
 
 #### CC-012 — Cart quantity validation and concurrency consistency
 - **Severity:** P1 | **Benefit:** High (reliable basket quantities under malformed or concurrent requests) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
@@ -140,14 +154,14 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 #### CC-015 — Controlled database migrations
 - **Severity:** P1 | **Benefit:** Very High (predictable, reviewable schema evolution) | **Effort:** L | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
 - **Release Gate:** Before managing valuable production database contents.
-- **Completed in Phase 1 & Phase 2:** Removed `sequelize.sync({ alter: true })` from `backend/server.js`, introduced `SequelizeMeta`-tracked advisory-locked migrations (`backend/src/migrations/migrator.js` with pinned-connection locking in Phase 2, `001` baseline, `002` Phase 1 variants/approvals/FK protections, `003` Phase 2 `product_images` & `imageMode`), added `npm run migrate` / `migrate:status` scripts, and enforced `assertNoPendingMigrations` on production startup; migrations `001`–`003` applied on `colored_corners_dev_v2`.
+- **Completed in Phase 1, Phase 2 & Phase 4A:** Removed `sequelize.sync({ alter: true })` from `backend/server.js`, introduced `SequelizeMeta`-tracked advisory-locked migrations (`backend/src/migrations/migrator.js` with pinned-connection locking in Phase 2, `001` baseline, `002` Phase 1 variants/approvals/FK protections, `003` Phase 2 `product_images` & `imageMode`, `004` Phase 4A variant-aware cart/order/snapshots/`InventoryReservation` & `Order.shippingAmount`), added `npm run migrate` / `migrate:status` scripts, and enforced `assertNoPendingMigrations` on production startup; migrations `001`–`003` applied on `colored_corners_dev_v2` (`004` pending owner execution).
 - **Remaining Scope:** Full production backup/rollback automation, CI migration dry-run checks, and applying migrations on future staging/production databases.
 - **Files:** `backend/server.js`, `backend/src/migrations/`, `backend/scripts/migrate.js`, `backend/package.json`.
 
 #### CC-016 — Automated tests for critical application flows
 - **Severity:** P1 | **Benefit:** Very High (regression prevention across auth, cart, checkout, and fulfillment) | **Effort:** L–XL | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
-- **Completed in Phase 1, Phase 2, Phase 3A & Phase 3B:** Established Node built-in test runner (`backend/package.json` `npm test`, **69/69** tests across 13 suites) covering Phase 1 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, real PostgreSQL concurrency/transactions, fresh/legacy/concurrent migrations, registration/SMTP-failure/verification-recovery flows, Phase 2 media validation/delivery/semaphore unit checks, API/security/failure-recovery/uncertain-reconciliation/multi-seller global quota/concurrency suites, Phase 3A/3B seller inventory isolation/managed-image guard/safe deletion/aggregate variant stock INT4 bounds/order-management regressions (`sellerWorkspace.test.js`), and backend auth/catalog/cart/checkout/review regressions (controlled Cloudinary, Razorpay & SMTP test doubles), plus `frontend/tests/` (**15/15** unit tests across `sellerInventory.test.js` and `productEditor.test.js` via `node --test`), live Cloudinary upload/attach/cleanup smoke verification, and fixture-backed desktop/tablet/mobile browser verification.
-- **Remaining Scope:** Automated React component/E2E test runner, CI workflow execution, and Phase 3C–5 end-to-end test suites.
+- **Completed in Phase 1, Phase 2, Phase 3 & Phase 4A:** Established Node built-in test runner (`backend/package.json` `npm test`, **93/93** tests across **18** suites) covering Phase 1–3 validators/SKUs, PostgreSQL constraints, functional APIs, auth/authz security matrix, concurrency/transactions, fresh/pre-Phase-1 legacy/Phase 3 upgrade/rollback/concurrent migrations, registration/SMTP recovery, Phase 2 media validation/delivery/semaphore/quota/concurrency, Phase 3 workspace/inventory/order-management regressions, and Phase 4A commerce constants/financial math/snapshots, `CartItem` & `OrderItem` DB invariants, reference/deletion/stock-floor protections, `InventoryReservation` lifecycle, and real-PostgreSQL barrier-synchronized concurrency (controlled Cloudinary, Razorpay & SMTP test doubles), plus `frontend/tests/` (**21/21** unit tests across `5` suites via `node --test`), live Cloudinary upload/attach/cleanup smoke verification, and Phase 3 real-Cloudinary & CDP browser verification.
+- **Remaining Scope:** Phase 4B–4E E2E commerce integration tests, automated React component/E2E test runner, and CI workflow execution.
 - **Files:** `backend/package.json`, `backend/tests/`, `frontend/package.json`, `frontend/tests/`.
 
 #### CC-017 — Production authentication and OAuth security review
@@ -181,8 +195,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/authController.js`, `oauthService.js`, `frontend/src/pages/OAuthSuccess.jsx`, `CartContext.jsx`.
 
 #### CC-022 — Sold-out catalogue visibility
-- **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `getAllProducts` filters `status: 'ACTIVE'` & `inventoryMode: 'LEGACY'` while `deductStockAtomically` transitions exhausted non-pre-order legacy items to `OUT_OF_STOCK`, making `"pStock" > 0` sorting apply mainly to pre-order items. Variant-level out-of-stock presentation will be addressed in Phase 4.
+- **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Decision Finalized (`ADR-022`) — Phase 4D Implementation Remaining | **Scheduling:** Planned (`Phase 4D`)
+- **Issue:** Currently `getAllProducts` filters `status: 'ACTIVE'` & `inventoryMode: 'LEGACY'` while `deductStockAtomically` transitions exhausted non-pre-order legacy items to `OUT_OF_STOCK`. Per `ADR-022`, Phase 4D will keep published sold-out products visible at the bottom of the catalogue with a Sold Out indicator, restore availability when restocked, and keep manually unpublished `DRAFT`s private on restock.
 - **Files:** `backend/src/controllers/productController.js`, `inventoryService.js`, `Product.js`, `frontend/src/pages/Dashboard.jsx`, `ProductCard.jsx`.
 
 #### CC-023 — Product category standardization
@@ -206,9 +220,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `frontend/src/pages/*.jsx`, `frontend/src/context/CartContext.jsx`.
 
 #### CC-027 — Checkout pricing pipeline
-- **Severity:** P2 | **Benefit:** High (consistent, auditable tax/discount/coupon math) | **Effort:** L | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
-- **Issue:** `Order` defines `subtotal`, `taxAmount`, `discountAmount`, and `couponCode`, which are not computed or populated in `paymentController.js`. See [ROADMAP.md](./ROADMAP.md#2-known-bugs--incomplete-implementations-verified-in-code).
-- **Files:** `backend/src/models/Order.js`, `paymentController.js`, `paymentService.js`, `frontend/src/pages/Checkout.jsx`, `OrderHistory.jsx`.
+- **Severity:** P2 | **Benefit:** High (consistent, auditable shipping/tax/discount/coupon math) | **Effort:** M–L | **Verification:** Partially Addressed (`Phase 4A` Contract Defined; `Phase 4C` Integration Remaining) | **Scheduling:** Planned (`Phase 4C`) / Deferred (Coupons & Dynamic Discounts)
+- **Issue:** `Order` defines `subtotal`, `shippingAmount` (added in Migration `004`), `taxAmount`, `discountAmount`, and `couponCode`. Phase 4A implemented `orderFinancialService.calculateOrderTotals` (fixed `₹50.00` shipping, integer-paise subtotal/total) ready for Phase 4C operationalization; dynamic shipping (`CC-045`), tax/GST (`CC-043`), and coupon/discount logic remain deferred.
+- **Files:** `backend/src/models/Order.js`, `backend/src/services/orderFinancialService.js`, `paymentController.js`, `paymentService.js`, `frontend/src/pages/Checkout.jsx`, `OrderHistory.jsx`.
 
 #### CC-028 — Administrative audit logs
 - **Severity:** P2 | **Benefit:** High (traceability for admin suspensions/elevations) | **Effort:** M–L | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
@@ -271,6 +285,34 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
   - Provider portability via `cloudinaryStorageService.js` abstraction if commercial/storage needs evolve.
 - **Files:** `backend/src/services/cloudinaryStorageService.js`, `mediaService.js`, `backend/scripts/cleanup-media.js`, `ProductImage.js`.
 
+#### CC-045 — Dynamic shipping rate calculation
+- **Severity:** P2 | **Benefit:** Medium (distance/weight-based shipping rates if needed at scale) | **Effort:** M–L | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Initial launch uses a fixed `₹50.00` per-order shipping fee (`CC-027` / Phase 4C). Weight, pincode, or order-tier dynamic shipping calculation is explicitly deferred.
+
+#### CC-046 — GoKwik and alternative checkout provider evaluation
+- **Severity:** P2 | **Benefit:** Medium (alternative express checkout evaluation) | **Effort:** L | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Initial commerce uses Razorpay Test Mode exclusively (`ADR-022`); GoKwik and alternative checkout integrations are explicitly deferred.
+
+#### CC-047 — Automated Razorpay refund API integration
+- **Severity:** P2 | **Benefit:** Medium (reduces manual owner effort on cancelled/unfulfillable captured payments) | **Effort:** M | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Owner handles cancellations and refunds externally (`CC-005` tracks manual resolution flagging); automated Razorpay refund API calls are explicitly deferred.
+
+#### CC-048 — Customer self-service order cancellation
+- **Severity:** P2 | **Benefit:** Medium (self-serve cancellation before shipment) | **Effort:** M | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Customer self-service order cancellation UI and endpoints are deferred; cancellations are managed manually by the owner.
+
+#### CC-049 — Returns and exchanges workflow
+- **Severity:** P2 | **Benefit:** Medium (post-delivery return/exchange handling) | **Effort:** L | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Customer return and exchange workflows are deferred post-launch.
+
+#### CC-050 — WhatsApp customer support integration
+- **Severity:** P3 | **Benefit:** Low–Medium (direct messaging touchpoint) | **Effort:** S | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** WhatsApp support widget or automated order notifications are deferred.
+
+#### CC-051 — Automated courier and delivery service API integration
+- **Severity:** P2 | **Benefit:** Medium (automated airway bill generation and tracking sync) | **Effort:** L | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
+- **Issue:** Fulfillment uses manual owner-entered optional `carrier` and `trackingId` fields; live courier API integrations (e.g., Shiprocket/Delhivery/BlueDart) are explicitly deferred.
+
 ---
 
 ## Low-Priority Cleanup
@@ -287,24 +329,23 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 #### CC-039 — Lint and legacy utility cleanup
 - **Severity:** P3 | **Benefit:** Medium (cleaner, lint-compliant codebase) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `cd frontend && npm run lint` reports 25 errors and 2 warnings; `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md#3-build-lint--test-status).
+- **Issue:** `cd frontend && npm run lint` reports 19 problems (17 errors, 2 warnings) across legacy frontend files; `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md).
 - **Files:** `frontend/eslint.config.js`, `frontend/src/sharedStyles.js`, `CartContext.jsx`, `Profile.jsx`, `SellerDashboard.jsx`.
 
 #### CC-040 — Documentation and implementation reconciliation
 - **Severity:** P3 | **Benefit:** High (keeps persistent AI context accurate) | **Effort:** S–M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** Reconcile minor remaining inaccuracies in persistent docs: (1) `CURRENT_STATE.md` describes all of root `src/` as untracked, whereas 3 files in `src/components/` are Git-tracked; (2) `DECISIONS.md` (`ADR-005`) and `AGENTS.md` refer to `inventoryService.js` transactions as "managed", whereas it explicitly calls `sequelize.transaction()`, `commit()`, and `rollback()`; (3) `DESIGN_GUIDELINES.md` and `CURRENT_STATE.md` do not note that `Checkout.jsx` also retains the `#0A0A0A` dark theme.
+- **Issue:** Minor remaining historical notes in older backlog entries if any; Phase 4A reconciled `CURRENT_STATE.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `ROADMAP.md`, `DESIGN_GUIDELINES.md`, and `AGENTS.md` against the current codebase.
 - **Files:** `docs/CURRENT_STATE.md`, `docs/DECISIONS.md`, `docs/DESIGN_GUIDELINES.md`, `AGENTS.md`.
 
 ---
 
-## Product Decisions and Dependencies
+## Product Decisions and Commercial Prerequisites
 
-Unresolved product decisions that directly gate backlog classification or feasibility:
-- **Variant Model (`CC-007`):** Do color/size selections map to distinct SKUs/stock/prices or simple order preferences?
-- **Pre-Order Semantics (`CC-008`):** Should pre-orders allow negative/untracked stock or require a separate pre-order capacity?
-- **Fulfillment Model (`CC-011`):** Single brand, central fulfillment, or independent per-seller shipments?
-- **Seller Onboarding (`CC-018`) & Admin Product Scope (`CC-024`):** Self-serve seller signup vs approval; admin override on seller products.
-- **Sold-Out Visibility (`CC-022`), Categories (`CC-023`), Pricing Pipeline (`CC-027`), Audit Logs (`CC-028`):** Product scope confirmation required.
+- **Finalized Phase 4 Decisions (`ADR-022`):** Single-brand model (`CC-018`), centralized internal staff fulfillment (`CC-011`), independent variant SKUs/prices/stock (`CC-007`), no pre-orders on new products (`CC-008`), sold-out catalogue bottom ordering & restock rules (`CC-022`), fixed `₹50` shipping (`CC-027`), 15-minute checkout reservations (`ADR-024`), Razorpay Test Mode only, and manual external refunds (`CC-005`).
+- **Remaining Mandatory Commercial Launch Prerequisites:**
+  - **Tax / GST & Invoicing (`CC-043`):** Must be finalized and implemented before genuine commercial launch.
+  - **Live Razorpay Activation (`CC-044`):** Live keys, merchant verification, and `CC-001`–`CC-006` release blockers must be verified before processing real customer payments.
+  - **Admin Cross-Seller Scope (`CC-024`) & Audit Logs (`CC-028`):** Confirm whether admins need cross-seller product override beyond centralized order fulfillment.
 
 ---
 

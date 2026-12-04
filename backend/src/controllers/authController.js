@@ -173,7 +173,13 @@ exports.login = async (req, res) => {
           // Both carts exist: Move guest items into the user's existing cart
           const guestItems = await CartItem.findAll({ where: { cartId: guestCart.id } });
           for (let item of guestItems) {
-            const existingItem = await CartItem.findOne({ where: { cartId: userCart.id, productId: item.productId } });
+            const existingItem = await CartItem.findOne({
+              where: {
+                cartId: userCart.id,
+                productId: item.productId,
+                variantId: item.variantId ?? null,
+              },
+            });
             if (existingItem) {
               existingItem.quantity += item.quantity;
               await existingItem.save();

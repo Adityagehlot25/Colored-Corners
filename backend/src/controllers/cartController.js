@@ -137,7 +137,7 @@ exports.addToCart = async (req, res) => {
       }
 
       let cartItem = await CartItem.findOne({
-        where: { cartId: cart.id, productId },
+        where: { cartId: cart.id, productId, variantId: null },
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
@@ -153,7 +153,7 @@ exports.addToCart = async (req, res) => {
         await cartItem.save({ transaction });
       } else {
         cartItem = await CartItem.create(
-          { cartId: cart.id, productId, quantity },
+          { cartId: cart.id, productId, variantId: null, quantity },
           { transaction }
         );
       }
@@ -188,9 +188,6 @@ exports.updateItemQuantity = async (req, res) => {
     const cart = await Cart.findOne({ where: userId ? { userId } : { guestId } });
     if (!cart) return res.status(404).json({ message: 'Cart not found' });
 
-    const cartItem = await CartItem.findOne({ where: { cartId: cart.id, productId } });
-    if (!cartItem) return res.status(404).json({ message: 'Item not in cart' });
-
     const product = await Product.findByPk(productId);
     if (!product) return res.status(404).json({ message: 'Product not found' });
 
@@ -199,6 +196,11 @@ exports.updateItemQuantity = async (req, res) => {
         message: 'This product uses variants and cannot be updated in legacy cart flow.',
       });
     }
+
+    const cartItem = await CartItem.findOne({
+      where: { cartId: cart.id, productId, variantId: null },
+    });
+    if (!cartItem) return res.status(404).json({ message: 'Item not in cart' });
 
     if (product.status !== 'ACTIVE') {
       return res.status(409).json({
@@ -230,7 +232,8 @@ exports.removeItem = async (req, res) => {
 
     const cart = await Cart.findOne({ where: userId ? { userId } : { guestId } });
     if (cart) {
-      await CartItem.destroy({ where: { cartId: cart.id, productId } });
+      // Safeguard: legacy product-based removal only removes legacy (variantId IS NULL) lines
+      await CartItem.destroy({ where: { cartId: cart.id, productId, variantId: null } });
     }
     return res.status(200).json({ message: 'Item removed' });
   } catch (error) {

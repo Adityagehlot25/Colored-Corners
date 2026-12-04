@@ -5,10 +5,10 @@ const { Sequelize } = require('sequelize');
 const STEPS_DIR = path.join(__dirname, 'steps');
 const MIGRATION_ADVISORY_LOCK_KEY = 63918274;
 
-function getMigrationFiles() {
-  if (!fs.existsSync(STEPS_DIR)) return [];
+function getMigrationFiles({ stepsDir = STEPS_DIR } = {}) {
+  if (!fs.existsSync(stepsDir)) return [];
   return fs
-    .readdirSync(STEPS_DIR)
+    .readdirSync(stepsDir)
     .filter((file) => file.endsWith('.js'))
     .sort();
 }
@@ -30,8 +30,8 @@ async function getAppliedMigrations(sequelize) {
   return rows.map((row) => row.name);
 }
 
-async function getMigrationStatus(sequelize) {
-  const allFiles = getMigrationFiles();
+async function getMigrationStatus(sequelize, { stepsDir = STEPS_DIR } = {}) {
+  const allFiles = getMigrationFiles({ stepsDir });
   const appliedList = await getAppliedMigrations(sequelize);
   const appliedSet = new Set(appliedList);
 
@@ -84,15 +84,17 @@ async function withAdvisoryLock(sequelize, fn) {
   }
 }
 
-async function runMigrations(sequelize) {
+async function runMigrations(sequelize, { stepsDir = STEPS_DIR, onlyFiles = null } = {}) {
   return withAdvisoryLock(sequelize, async () => {
     await ensureMetaTable(sequelize);
-    const { applied, pending } = await getMigrationStatus(sequelize);
+    const { applied, pending } = await getMigrationStatus(sequelize, { stepsDir });
+    const allowSet = Array.isArray(onlyFiles) ? new Set(onlyFiles) : null;
+    const filesToRun = allowSet ? pending.filter((file) => allowSet.has(file)) : pending;
     const queryInterface = sequelize.getQueryInterface();
     const executed = [];
 
-    for (const file of pending) {
-      const migrationPath = path.join(STEPS_DIR, file);
+    for (const file of filesToRun) {
+      const migrationPath = path.join(stepsDir, file);
       const migration = require(migrationPath);
       if (typeof migration.up !== 'function') {
         throw new Error(`Migration "${file}" does not export an up() function.`);
@@ -117,8 +119,8 @@ async function runMigrations(sequelize) {
   });
 }
 
-async function assertNoPendingMigrations(sequelize) {
-  const { pending } = await getMigrationStatus(sequelize);
+async function assertNoPendingMigrations(sequelize, { stepsDir = STEPS_DIR } = {}) {
+  const { pending } = await getMigrationStatus(sequelize, { stepsDir });
   if (pending.length > 0) {
     throw new Error(
       `Pending database migrations detected (${pending.join(', ')}). Run "npm run migrate" before starting the server in production.`

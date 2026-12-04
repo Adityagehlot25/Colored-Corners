@@ -25,6 +25,7 @@ Before planning or implementing any substantial change:
 - **Frontend (`frontend/`):**
   - React 19 + Vite 8 + Tailwind CSS v4 (`@theme` in `frontend/src/index.css`).
   - Use the Warm Boutique Cream (`#FFF9EE`, `#5C5140`, `#3A332B`, `#DBD0BC`) design system; do not replicate legacy `#0A0A0A` dark styles or `sharedStyles.js`.
+  - Follow the approved **functional-first, designer-led visual refinement policy (`ADR-025`)**: during functional milestones, prioritize correctness, security, maintainability, and usability with responsive, brand-consistent rough UIs decoupled from business logic; defer pixel-perfect visual polish to Phase 6.
   - Use `CartContext` (`frontend/src/context/CartContext.jsx`) for basket state and `import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080'` for API base URLs.
 - **Scope Discipline:**
   - Do **not** modify unrelated files, refactor working modules outside your task scope, or expose `.env` secrets/tokens.
