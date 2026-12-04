@@ -1,4 +1,4 @@
-const { DataTypes } = require('sequelize');
+const { DataTypes, Op } = require('sequelize');
 const sequelize = require('../config/database');
 
 const Cart = sequelize.define('Cart', {
@@ -23,7 +23,21 @@ const Cart = sequelize.define('Cart', {
     allowNull: true 
   }
 }, {
-  tableName: 'carts'
+  tableName: 'carts',
+  indexes: [
+    {
+      unique: true,
+      fields: ['userId'],
+      where: { userId: { [Op.ne]: null } },
+      name: 'carts_user_id_uidx',
+    },
+    {
+      unique: true,
+      fields: ['guestId'],
+      where: { guestId: { [Op.ne]: null } },
+      name: 'carts_guest_id_uidx',
+    },
+  ],
 });
 
 module.exports = Cart;

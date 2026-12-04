@@ -5,6 +5,12 @@ import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import toast from 'react-hot-toast';
+import {
+  calculateCartTotalsPaise,
+  formatPaiseToInr,
+  formatVariantLabel,
+  priceToPaise,
+} from '../utils/cartHelpers';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 const razorpayKeyId = import.meta.env.VITE_RAZORPAY_KEY_ID;
@@ -56,7 +62,11 @@ export default function Checkout() {
     state: ''
   });
 
-  const calculatedCartTotal = cart.reduce((sum, item) => sum + (item.product.price * item.qty), 0);
+  const checkoutSummary = calculateCartTotalsPaise(cart);
+  const calculatedCartTotalDisplay = checkoutSummary.subtotalFormatted;
+  const hasVariantItems = checkoutSummary.hasVariantItems;
+  const hasUnavailableItems = checkoutSummary.hasUnavailableItems;
+  const isCheckoutBlocked = hasVariantItems || hasUnavailableItems;
   const authToken = localStorage.getItem('token');
 
   // Handle clicking outside the location search dropdown to close it
@@ -112,6 +122,12 @@ export default function Checkout() {
 
   // Main Payment Orchestrator
   const handlePaymentSubmission = async () => {
+    if (hasVariantItems) {
+      return toast.error('Variant-managed checkout is not yet active (coming in Phase 4C).');
+    }
+    if (hasUnavailableItems) {
+      return toast.error('Please remove unavailable items from your basket first.');
+    }
     if (!authToken) return toast.error('Please log in to continue.');
     if (!window.Razorpay) return toast.error('Payment gateway is currently unavailable.');
     
@@ -330,34 +346,71 @@ export default function Checkout() {
           <h3 className="text-xl font-semibold mb-5 border-b border-[#333] pb-3">Order Summary</h3>
           
           <div className="flex flex-col gap-4 mb-8">
-            {cart.map(cartItem => (
-              <div key={cartItem.product.id} className="flex justify-between text-sm">
-                <span className="text-gray-300">{cartItem.qty}x {cartItem.product.name}</span>
-                <span className="font-medium">₹{cartItem.product.price * cartItem.qty}</span>
-              </div>
-            ))}
+            {cart.map(cartItem => {
+              const lineKey = cartItem.cartItemId || cartItem.id || cartItem.product?.id;
+              const unitPaise = Number.isInteger(cartItem.unitPricePaise)
+                ? cartItem.unitPricePaise
+                : priceToPaise(cartItem.unitPrice ?? cartItem.product?.price);
+              const linePaise = unitPaise * cartItem.qty;
+              const variantLabel = formatVariantLabel(cartItem.variant);
+
+              return (
+                <div key={lineKey} className="flex justify-between text-sm gap-3">
+                  <div className="min-w-0">
+                    <span className="text-gray-300 block truncate">
+                      {cartItem.qty}x {cartItem.product?.name || 'Item'}
+                    </span>
+                    {variantLabel && (
+                      <span className="text-xs text-gray-400 block">{variantLabel}</span>
+                    )}
+                    {cartItem.isAvailable === false && (
+                      <span className="text-xs text-red-400 block">
+                        {cartItem.unavailableReason || 'Unavailable'}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-medium shrink-0">{formatPaiseToInr(linePaise)}</span>
+                </div>
+              );
+            })}
           </div>
+
+          {hasVariantItems && (
+            <div className="mb-5 p-3 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs">
+              Checkout for variant-managed items is not yet enabled in this preview (scheduled for Phase 4C). Remove variant items from your basket to check out eligible legacy items.
+            </div>
+          )}
+
+          {!hasVariantItems && hasUnavailableItems && (
+            <div className="mb-5 p-3 rounded-lg bg-red-950/60 border border-red-500/40 text-red-200 text-xs">
+              Some items in your basket are unavailable. Please update or remove them before checking out.
+            </div>
+          )}
 
           <div className="flex justify-between items-center border-t border-[#333] pt-5 mb-8">
             <span className="text-lg">Total to Pay:</span>
-            <span className="text-2xl font-bold text-green-600">₹{calculatedCartTotal}</span>
+            <span className="text-2xl font-bold text-green-600">{calculatedCartTotalDisplay}</span>
           </div>
 
           {/* Submit Button dynamically unlocks based on form validation */}
           <button 
             onClick={handlePaymentSubmission}
-            disabled={isProcessingPayment || !isFormComplete}
+            disabled={isProcessingPayment || !isFormComplete || isCheckoutBlocked}
             className={`w-full p-4 rounded-lg text-lg font-bold transition-all ${
-              (isProcessingPayment || !isFormComplete) 
+              (isProcessingPayment || !isFormComplete || isCheckoutBlocked) 
                 ? 'bg-gray-700 text-gray-400 cursor-not-allowed' 
                 : 'bg-green-600 hover:bg-green-500 text-white cursor-pointer'
             }`}
           >
             {isProcessingPayment 
               ? 'Processing...' 
-              : !isFormComplete 
-                ? 'Complete Details to Pay' 
-                : `Pay ₹${calculatedCartTotal}`
+              : hasVariantItems
+                ? 'Variant Checkout Unavailable (Phase 4C)'
+                : hasUnavailableItems
+                  ? 'Resolve Unavailable Items First'
+                  : !isFormComplete 
+                    ? 'Complete Details to Pay' 
+                    : `Pay ${calculatedCartTotalDisplay}`
             }
           </button>
         </div>

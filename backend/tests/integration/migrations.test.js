@@ -55,10 +55,14 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
-    assert.equal(expectedMigrationFiles.length, 4);
+    assert.equal(expectedMigrationFiles.length, 5);
     assert.equal(
       expectedMigrationFiles[3],
       '202612040004_phase4a_variant_commerce_foundation.js'
+    );
+    assert.equal(
+      expectedMigrationFiles[4],
+      '202612050005_phase4b_cart_identity_uniqueness.js'
     );
 
     await recreateTestDb(adminSeq, FRESH_DB);
@@ -400,7 +404,9 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       );
 
       // Apply migration 004
-      const upgradeRun = await runMigrations(phase3Seq);
+      const upgradeRun = await runMigrations(phase3Seq, {
+        onlyFiles: [expectedMigrationFiles[3]],
+      });
       assert.deepEqual(upgradeRun.executed, [
         '202612040004_phase4a_variant_commerce_foundation.js',
       ]);
@@ -510,6 +516,135 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
     } finally {
       await seqA.close();
       await seqB.close();
+    }
+  });
+
+  it('consolidates duplicate historical carts non-destructively when applying Phase 4B migration 005', async () => {
+    await recreateTestDb(adminSeq, PHASE3_DB);
+    const seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${PHASE3_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      await runMigrations(seq, {
+        onlyFiles: [
+          '202612030001_initial_legacy_schema_baseline.js',
+          '202612030002_phase1_product_variants_and_seller_approval.js',
+          '202612030003_phase2_product_images.js',
+          '202612040004_phase4a_variant_commerce_foundation.js',
+        ],
+      });
+
+      const userId = crypto.randomUUID();
+      const sellerId = crypto.randomUUID();
+      const prodId = crypto.randomUUID();
+      const varAId = crypto.randomUUID();
+      const varBId = crypto.randomUUID();
+      const cartOldId = crypto.randomUUID();
+      const cartNewId = crypto.randomUUID();
+      const guestId = `guest_${crypto.randomUUID()}`;
+      const guestOldId = crypto.randomUUID();
+      const guestNewId = crypto.randomUUID();
+
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES
+           (:userId, 'dup_cust@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, NOW(), NOW()),
+           (:sellerId, 'dup_seller@test.local', 'SELLER', 'local', 'VERIFIED', true, NOW(), NOW());`,
+        { replacements: { userId, sellerId } }
+      );
+
+      await seq.query(
+        `INSERT INTO products (id, "sellerId", sku, name, price, "pStock", status, category, "inventoryMode", "imageMode", imgs, facets, "createdAt", "updatedAt")
+         VALUES (:prodId, :sellerId, 'PRD-TW-DUP1', 'Duplicate Merge Mug', 450.00, 10, 'ACTIVE', 'Tableware', 'VARIANT', 'LEGACY', ARRAY[]::varchar[], '{}'::jsonb, NOW(), NOW());`,
+        { replacements: { prodId, sellerId } }
+      );
+
+      await seq.query(
+        `INSERT INTO product_variants (id, "productId", sku, attributes, "combinationKey", price, stock, "isActive", "createdAt", "updatedAt")
+         VALUES
+           (:varAId, :prodId, 'TW-DUP-A', '{"color":"Sage"}'::jsonb, '[["color","sage"]]', 450.00, 5, true, NOW(), NOW()),
+           (:varBId, :prodId, 'TW-DUP-B', '{"color":"Oat"}'::jsonb, '[["color","oat"]]', 500.00, 5, true, NOW(), NOW());`,
+        { replacements: { varAId, varBId, prodId } }
+      );
+
+      await seq.query(
+        `INSERT INTO carts (id, "userId", "guestId", "expiresAt", "createdAt", "updatedAt")
+         VALUES
+           (:cartOldId, :userId, NULL, NULL, NOW() - interval '2 days', NOW() - interval '2 days'),
+           (:cartNewId, :userId, NULL, NULL, NOW() - interval '1 day', NOW() - interval '1 day'),
+           (:guestOldId, NULL, :guestId, NOW() + interval '5 days', NOW() - interval '2 days', NOW() - interval '2 days'),
+           (:guestNewId, NULL, :guestId, NOW() + interval '6 days', NOW() - interval '1 day', NOW() - interval '1 day');`,
+        { replacements: { cartOldId, cartNewId, guestOldId, guestNewId, userId, guestId } }
+      );
+
+      await seq.query(
+        `INSERT INTO cart_items (id, "cartId", "productId", "variantId", quantity, "createdAt", "updatedAt")
+         VALUES
+           (:i1, :cartOldId, :prodId, :varAId, 2, NOW(), NOW()),
+           (:i2, :cartOldId, :prodId, :varBId, 1, NOW(), NOW()),
+           (:i3, :cartNewId, :prodId, :varAId, 3, NOW(), NOW()),
+           (:i4, :guestOldId, :prodId, :varBId, 4, NOW(), NOW());`,
+        {
+          replacements: {
+            i1: crypto.randomUUID(),
+            i2: crypto.randomUUID(),
+            i3: crypto.randomUUID(),
+            i4: crypto.randomUUID(),
+            cartOldId,
+            cartNewId,
+            guestOldId,
+            prodId,
+            varAId,
+            varBId,
+          },
+        }
+      );
+
+      const migRes = await runMigrations(seq);
+      assert.deepEqual(migRes.executed, ['202612050005_phase4b_cart_identity_uniqueness.js']);
+
+      const [userCarts] = await seq.query(`SELECT id FROM carts WHERE "userId" = :userId;`, {
+        replacements: { userId },
+      });
+      assert.equal(userCarts.length, 1);
+      assert.equal(userCarts[0].id, cartNewId);
+
+      const [userItems] = await seq.query(
+        `SELECT "variantId", quantity FROM cart_items WHERE "cartId" = :cid ORDER BY "variantId" ASC;`,
+        { replacements: { cid: cartNewId } }
+      );
+      assert.equal(userItems.length, 2);
+      assert.equal(userItems.find((i) => i.variantId === varAId).quantity, 5);
+      assert.equal(userItems.find((i) => i.variantId === varBId).quantity, 1);
+
+      const [guestCarts] = await seq.query(`SELECT id FROM carts WHERE "guestId" = :guestId;`, {
+        replacements: { guestId },
+      });
+      assert.equal(guestCarts.length, 1);
+      assert.equal(guestCarts[0].id, guestNewId);
+
+      const [guestItems] = await seq.query(
+        `SELECT "variantId", quantity FROM cart_items WHERE "cartId" = :cid;`,
+        { replacements: { cid: guestNewId } }
+      );
+      assert.equal(guestItems.length, 1);
+      assert.equal(guestItems[0].variantId, varBId);
+      assert.equal(guestItems[0].quantity, 4);
+
+      // Unique indexes reject duplicate userId / guestId carts
+      await assert.rejects(
+        () =>
+          seq.query(
+            `INSERT INTO carts (id, "userId", "guestId", "createdAt", "updatedAt")
+             VALUES (:id, :userId, NULL, NOW(), NOW());`,
+            { replacements: { id: crypto.randomUUID(), userId } }
+          ),
+        (err) => err.parent?.constraint === 'carts_user_id_uidx'
+      );
+    } finally {
+      await seq.close();
     }
   });
 });

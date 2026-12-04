@@ -2,22 +2,18 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useCart } from '../../context/CartContext';
 import { buildOptimizedImageUrl } from '../../utils/mediaDelivery';
+import { getCardDisplayState } from '../../utils/storefrontVariants';
 
 /**
  * ProductCard
  *
  * Boutique product card component matching Figma specifications:
  * - Outer card: 300px × 463px, gap: 16px, sits on #FFF9EE background
- * - Product image container: 300px × 300px, rounded-[12px], border: 1px solid #DBD0BC,
- *   padding: 8px top, 10px right, 8px bottom, 10px left, soft neutral beige backdrop
+ * - Product image container: 300px × 300px, rounded-[12px], border: 1px solid #DBD0BC
  * - Details container: 300px × 147px, gap: 36px
- * - Text container: 300px × 60px, gap: 12px
- *   - Title: Inter Semi Bold (600), 20px, line-height: 100%, letter-spacing: -3%, color: #222222
- *   - Price: Inter Semi Bold (600), 20px, line-height: 100%, letter-spacing: -3%, color: #222222
- *   - Actual price (strikethrough): Inter Semi Bold (600), 20px, line-height: 100%, letter-spacing: -3%, color: #0000008A
- * - CTA button: 300px × 51px, rounded-[12px], bg: #DBD0BC, padding: 16px top, 24px right, 16px bottom, 24px left,
- *   font: Inter Display Regular (400), 16px, line-height: 100%, letter-spacing: -3%, color: #222222
- * - Smooth morphing between "Add to Cart" and "- qty +" stepper with stock capping & out-of-stock badge
+ * - CTA button: 300px × 51px, rounded-[12px], bg: #DBD0BC
+ * - Supports legacy items, simple variant-managed items (defaultVariantId),
+ *   configurable variant items (Select Options -> ProductDetail), and sold-out states.
  */
 export default function ProductCard({
   product,
@@ -57,7 +53,10 @@ export default function ProductCard({
   const id = resolvedProduct.id ?? resolvedProduct._id ?? propId ?? propUnderscoreId;
   const name = resolvedProduct.name ?? resolvedProduct.title ?? propName ?? propTitle ?? 'Handcrafted Item';
   const price = resolvedProduct.price ?? propPrice ?? 0;
-  const originalPrice = resolvedProduct.originalPrice ?? resolvedProduct.mrp ?? propOriginalPrice ?? propMrp;
+  const originalPrice =
+    resolvedProduct.inventoryMode === 'VARIANT'
+      ? undefined
+      : resolvedProduct.originalPrice ?? resolvedProduct.mrp ?? propOriginalPrice ?? propMrp;
 
   // Resolve thumbnail image with safe fallback
   const rawImgs = resolvedProduct.imgs ?? propImgs;
@@ -68,27 +67,6 @@ export default function ProductCard({
       ? rawImg
       : 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=600&q=80';
 
-  // Stock resolution
-  const stock = resolvedProduct.pStock ?? resolvedProduct.stock ?? propStock ?? propStockAlt ?? 999;
-  const isOutOfStock = stock <= 0;
-
-  // Local fallback state if used outside CartProvider and without controlled props
-  const [localQty, setLocalQty] = useState(0);
-
-  // Sync with global cart context if item exists in basket
-  const cartItem = cart?.find((item) => {
-    const pId = item?.product?.id ?? item?.product?._id;
-    return pId !== undefined && id !== undefined && String(pId) === String(id);
-  });
-  const contextQty = cartItem ? (cartItem.qty ?? cartItem.quantity ?? 0) : 0;
-
-  // Controlled prop > Context qty > Local state fallback
-  const quantity = typeof cartQuantity === 'number'
-    ? cartQuantity
-    : cartCtx !== undefined
-      ? contextQty
-      : localQty;
-
   const productPayload = {
     id,
     _id: id,
@@ -98,10 +76,33 @@ export default function ProductCard({
     mrp: originalPrice,
     image: displayImage,
     imgs: Array.isArray(rawImgs) ? rawImgs : [displayImage],
-    pStock: stock,
-    stock,
+    pStock: resolvedProduct.pStock ?? propStock ?? propStockAlt,
+    stock: resolvedProduct.stock ?? propStockAlt ?? propStock,
     ...resolvedProduct,
   };
+
+  const cardState = getCardDisplayState(productPayload, cart || []);
+  const {
+    priceDisplay,
+    stock,
+    isOutOfStock,
+    actionMode,
+    defaultVariantId,
+    matchingCartLine,
+  } = cardState;
+  const isLegacyPreorder =
+    productPayload.inventoryMode !== 'VARIANT' && Boolean(productPayload.isPre);
+
+  // Local fallback state if used outside CartProvider and without controlled props
+  const [localQty, setLocalQty] = useState(0);
+  const contextQty = matchingCartLine ? (matchingCartLine.qty ?? matchingCartLine.quantity ?? 0) : 0;
+
+  // Controlled prop > Context qty > Local state fallback
+  const quantity = typeof cartQuantity === 'number'
+    ? cartQuantity
+    : cartCtx !== undefined
+      ? contextQty
+      : localQty;
 
   // Card click navigates to /product/:id unless custom onClick is provided
   const handleCardClick = (e) => {
@@ -112,38 +113,44 @@ export default function ProductCard({
     }
   };
 
+  const handleSelectOptions = (e) => {
+    e.stopPropagation();
+    handleCardClick(e);
+  };
+
   // Cart actions: stopPropagation guarantees clicking buttons never navigates
   const handleAdd = (e) => {
     e.stopPropagation();
-    if (isOutOfStock) return;
+    if (isOutOfStock || actionMode !== 'DIRECT_ADD') return;
 
     const nextQty = 1;
     setLocalQty(nextQty);
 
     if (onAddToCart) {
-      onAddToCart(productPayload);
+      onAddToCart(productPayload, defaultVariantId);
     } else if (onUpdateQuantity) {
-      onUpdateQuantity(id, nextQty);
+      onUpdateQuantity(id, nextQty, defaultVariantId);
     } else if (onIncrement) {
-      onIncrement(productPayload);
+      onIncrement(productPayload, defaultVariantId);
     } else if (ctxAddToCart) {
-      ctxAddToCart(productPayload, 1);
+      ctxAddToCart(productPayload, 1, defaultVariantId);
     }
   };
 
   const handleIncrement = (e) => {
     e.stopPropagation();
-    if (quantity >= stock) return;
+    if (!isLegacyPreorder && quantity >= stock) return;
 
     const nextQty = quantity + 1;
     setLocalQty(nextQty);
+    const lineTarget = matchingCartLine?.cartItemId || id;
 
     if (onIncrement) {
-      onIncrement(productPayload);
+      onIncrement(productPayload, defaultVariantId);
     } else if (onUpdateQuantity) {
-      onUpdateQuantity(id, nextQty);
+      onUpdateQuantity(lineTarget, nextQty, defaultVariantId);
     } else if (ctxUpdateQuantity) {
-      ctxUpdateQuantity(id, nextQty);
+      ctxUpdateQuantity(lineTarget, nextQty, defaultVariantId);
     }
   };
 
@@ -153,23 +160,26 @@ export default function ProductCard({
 
     const nextQty = quantity - 1;
     setLocalQty(nextQty);
+    const lineTarget = matchingCartLine?.cartItemId || id;
 
     if (onDecrement) {
-      onDecrement(productPayload);
+      onDecrement(productPayload, defaultVariantId);
     } else if (onUpdateQuantity) {
-      onUpdateQuantity(id, nextQty);
+      onUpdateQuantity(lineTarget, nextQty, defaultVariantId);
     } else if (cartCtx) {
       if (nextQty <= 0) {
         if (ctxRemoveFromCart) {
-          ctxRemoveFromCart(id);
+          ctxRemoveFromCart(lineTarget, defaultVariantId);
         } else if (ctxUpdateQuantity) {
-          ctxUpdateQuantity(id, 0);
+          ctxUpdateQuantity(lineTarget, 0, defaultVariantId);
         }
       } else if (ctxUpdateQuantity) {
-        ctxUpdateQuantity(id, nextQty);
+        ctxUpdateQuantity(lineTarget, nextQty, defaultVariantId);
       }
     }
   };
+
+  const maxReached = !isLegacyPreorder && quantity >= stock;
 
   return (
     <div
@@ -213,10 +223,10 @@ export default function ProductCard({
             {name}
           </h3>
 
-          {/* Price Row (12px / 13px below name) */}
+          {/* Price Row */}
           <div className="flex items-center gap-[12px] w-full h-[24px]">
             <span className="font-inter font-semibold text-[20px] leading-none tracking-[-0.03em] text-[#222222] antialiased">
-              ₹{Number(price || 0).toLocaleString('en-IN')}
+              {priceDisplay}
             </span>
 
             {originalPrice !== undefined && originalPrice !== null && (
@@ -232,8 +242,7 @@ export default function ProductCard({
           className="relative w-[300px] h-[51px] rounded-[12px] bg-[#DBD0BC] overflow-hidden shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
-          {isOutOfStock ? (
-            /* Disabled Out of Stock state */
+          {actionMode === 'SOLD_OUT' ? (
             <button
               type="button"
               disabled
@@ -241,13 +250,21 @@ export default function ProductCard({
             >
               Out of Stock
             </button>
+          ) : actionMode === 'SELECT_OPTIONS' ? (
+            <button
+              type="button"
+              onClick={handleSelectOptions}
+              className="w-full h-full flex items-center justify-center px-[24px] py-[16px] font-['Inter_Display',_Inter,_sans-serif] font-normal text-[16px] leading-none tracking-[-0.03em] text-[#222222] hover:bg-[#cabaa3] active:scale-[0.98] transition-all duration-200 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5C5140]"
+            >
+              Select Options
+            </button>
           ) : (
             <>
               {/* 1. Add to Cart View (Visible when qty === 0) */}
               <button
                 type="button"
                 onClick={handleAdd}
-                className="absolute inset-0 w-full h-full flex items-center justify-center px-[24px] py-[16px] font-['Inter_Display',_Inter,_sans-serif] font-normal text-[16px] leading-none tracking-[-0.03em] text-[#222222] hover:bg-[#cabaa3] active:scale-[0.98] transition-all duration-300 ease-in-out cursor-pointer select-none"
+                className="absolute inset-0 w-full h-full flex items-center justify-center px-[24px] py-[16px] font-['Inter_Display',_Inter,_sans-serif] font-normal text-[16px] leading-none tracking-[-0.03em] text-[#222222] hover:bg-[#cabaa3] active:scale-[0.98] transition-all duration-300 ease-in-out cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#5C5140]"
                 style={{
                   opacity: quantity === 0 ? 1 : 0,
                   transform: quantity === 0 ? 'scale(1)' : 'scale(0.95)',
@@ -271,7 +288,7 @@ export default function ProductCard({
                   type="button"
                   onClick={handleDecrement}
                   aria-label="Decrease quantity"
-                  className="w-[36px] h-[36px] rounded-[8px] flex items-center justify-center text-[#222222] hover:bg-[#cabaa3] active:scale-90 transition-all cursor-pointer font-medium text-[20px] select-none"
+                  className="w-[36px] h-[36px] rounded-[8px] flex items-center justify-center text-[#222222] hover:bg-[#cabaa3] active:scale-90 transition-all cursor-pointer font-medium text-[20px] select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140]"
                 >
                   −
                 </button>
@@ -285,11 +302,11 @@ export default function ProductCard({
                 <button
                   type="button"
                   onClick={handleIncrement}
-                  disabled={quantity >= stock}
-                  title={quantity >= stock ? 'Max stock reached' : 'Increase quantity'}
+                  disabled={maxReached}
+                  title={maxReached ? 'Max stock reached' : 'Increase quantity'}
                   aria-label="Increase quantity"
-                  className={`w-[36px] h-[36px] rounded-[8px] flex items-center justify-center text-[#222222] transition-all select-none text-[20px] font-medium ${
-                    quantity >= stock
+                  className={`w-[36px] h-[36px] rounded-[8px] flex items-center justify-center text-[#222222] transition-all select-none text-[20px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] ${
+                    maxReached
                       ? 'opacity-30 cursor-not-allowed'
                       : 'hover:bg-[#cabaa3] active:scale-90 cursor-pointer'
                   }`}

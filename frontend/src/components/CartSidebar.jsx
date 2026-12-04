@@ -1,14 +1,30 @@
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { buildOptimizedImageUrl } from '../utils/mediaDelivery';
+import {
+  calculateCartTotalsPaise,
+  formatPaiseToInr,
+  formatVariantLabel,
+  priceToPaise,
+} from '../utils/cartHelpers';
 
 export default function CartSidebar() {
-  const { isCartOpen, setIsCartOpen, closeCart, cart, updateQuantity, removeFromCart } = useCart();
+  const {
+    isCartOpen,
+    setIsCartOpen,
+    closeCart,
+    cart,
+    cartSummary,
+    updateQuantity,
+    removeFromCart,
+  } = useCart();
   const navigate = useNavigate();
 
-  const totalItems = cart.reduce((sum, item) => sum + item.qty, 0);
-  const cartTotal = cart.reduce((sum, item) => sum + (Number(item.product?.price || 0) * item.qty), 0);
+  const summary = cartSummary || calculateCartTotalsPaise(cart);
+  const totalItems = summary.totalItems;
+  const hasUnavailableItems = summary.hasUnavailableItems;
+  const hasVariantItems = summary.hasVariantItems;
 
   // Close on Escape key press
   useEffect(() => {
@@ -34,6 +50,7 @@ export default function CartSidebar() {
   }, [isCartOpen]);
 
   const handleCheckout = () => {
+    if (hasUnavailableItems) return;
     setIsCartOpen(false);
     const token = localStorage.getItem('token');
     if (!token) {
@@ -117,23 +134,59 @@ export default function CartSidebar() {
           ) : (
             cart.map((item) => {
               const product = item.product || {};
-              const itemTotal = Number(product.price || 0) * item.qty;
+              const productId = item.productId || product.id;
+              const lineKey = item.cartItemId || item.id;
+              const unitPaise = Number.isInteger(item.unitPricePaise)
+                ? item.unitPricePaise
+                : priceToPaise(item.unitPrice ?? product.price);
+              const linePaise = Number.isInteger(item.lineTotalPaise)
+                ? item.lineTotalPaise
+                : unitPaise * item.qty;
+              const variantLabel = formatVariantLabel(item.variant);
+              const isAvailable = item.isAvailable !== false;
+              const maxStock = Number.isInteger(item.availableStock)
+                ? item.availableStock
+                : Number(product.pStock ?? 0);
+              const isLegacyPreorder =
+                product.inventoryMode === 'LEGACY' && Boolean(product.isPre);
+              const canIncrement =
+                isAvailable &&
+                item.qty < 1000 &&
+                (isLegacyPreorder || item.qty < maxStock);
+
+              const handleDecrement = () => {
+                if (!isAvailable && maxStock > 0 && item.qty > maxStock) {
+                  updateQuantity(lineKey, Math.min(item.qty - 1, maxStock), item.variantId);
+                  return;
+                }
+                updateQuantity(lineKey, item.qty - 1, item.variantId);
+              };
 
               return (
                 <div
-                  key={product.id}
-                  className="flex gap-4 p-3.5 bg-white rounded-xl border border-[#E8E1D3] shadow-xs hover:border-[#5C5140]/30 transition-all"
+                  key={lineKey}
+                  data-testid={`cart-line-${lineKey}`}
+                  className={`flex gap-4 p-3.5 bg-white rounded-xl border shadow-xs transition-all ${
+                    isAvailable
+                      ? 'border-[#E8E1D3] hover:border-[#5C5140]/30'
+                      : 'border-[#9A3424]/35 bg-[#FDF5F3]'
+                  }`}
                 >
                   {/* Thumbnail */}
                   <Link
-                    to={`/product/${product.id}`}
+                    to={productId ? `/product/${productId}` : '/dashboard'}
                     onClick={closeCart}
                     className="w-20 h-20 rounded-lg overflow-hidden bg-[#FFF9EE] shrink-0 border border-[#E8E1D3]"
                   >
                     <img
-                      src={buildOptimizedImageUrl(product.imgs?.[0], 'INVENTORY_THUMBNAIL') || 'https://via.placeholder.com/150'}
+                      src={
+                        buildOptimizedImageUrl(product.imgs?.[0], 'INVENTORY_THUMBNAIL') ||
+                        'https://via.placeholder.com/150'
+                      }
                       alt={product.name || 'Product'}
-                      className="w-full h-full object-cover hover:scale-105 transition-transform duration-300"
+                      className={`w-full h-full object-cover hover:scale-105 transition-transform duration-300 ${
+                        !isAvailable ? 'opacity-65 grayscale-[25%]' : ''
+                      }`}
                     />
                   </Link>
 
@@ -141,22 +194,33 @@ export default function CartSidebar() {
                   <div className="flex-1 flex flex-col justify-between min-w-0">
                     <div>
                       <Link
-                        to={`/product/${product.id}`}
+                        to={productId ? `/product/${productId}` : '/dashboard'}
                         onClick={closeCart}
                         className="font-medium text-[#3A332B] text-[14px] line-clamp-2 hover:underline leading-snug"
                       >
                         {product.name || 'Handmade Item'}
                       </Link>
+                      {variantLabel && (
+                        <p className="text-[12px] font-medium text-[#5C5140] mt-0.5">
+                          {variantLabel}
+                        </p>
+                      )}
                       <p className="text-[12px] text-[#5C5140]/70 mt-0.5">
-                        ₹{Number(product.price || 0).toLocaleString('en-IN')} each
+                        {formatPaiseToInr(unitPaise)} each
                       </p>
+                      {!isAvailable && (
+                        <p className="text-[11px] font-medium text-[#9A3424] bg-[#9A3424]/10 border border-[#9A3424]/20 rounded-md px-2 py-1 mt-1.5">
+                          {item.unavailableReason || 'Currently unavailable. Please remove this item.'}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center justify-between mt-3 pt-2 border-t border-gray-100">
                       {/* Quantity Controls */}
                       <div className="flex items-center gap-2">
                         <button
-                          onClick={() => updateQuantity(product.id, item.qty - 1)}
+                          type="button"
+                          onClick={handleDecrement}
                           className="w-6 h-6 rounded-md border border-[#E8E1D3] bg-[#FDFBF7] flex items-center justify-center text-[#5C5140] hover:bg-[#E8E1D3] transition-colors font-bold text-[14px] leading-none cursor-pointer"
                           aria-label="Decrease quantity"
                         >
@@ -166,8 +230,15 @@ export default function CartSidebar() {
                           {item.qty}
                         </span>
                         <button
-                          onClick={() => updateQuantity(product.id, item.qty + 1)}
-                          className="w-6 h-6 rounded-md border border-[#E8E1D3] bg-[#FDFBF7] flex items-center justify-center text-[#5C5140] hover:bg-[#E8E1D3] transition-colors font-bold text-[14px] leading-none cursor-pointer"
+                          type="button"
+                          onClick={() => updateQuantity(lineKey, item.qty + 1, item.variantId)}
+                          disabled={!canIncrement}
+                          title={!canIncrement ? 'Maximum available quantity reached' : 'Increase quantity'}
+                          className={`w-6 h-6 rounded-md border border-[#E8E1D3] bg-[#FDFBF7] flex items-center justify-center text-[#5C5140] transition-colors font-bold text-[14px] leading-none ${
+                            canIncrement
+                              ? 'hover:bg-[#E8E1D3] cursor-pointer'
+                              : 'opacity-35 cursor-not-allowed'
+                          }`}
                           aria-label="Increase quantity"
                         >
                           +
@@ -177,10 +248,11 @@ export default function CartSidebar() {
                       {/* Total & Remove */}
                       <div className="flex items-center gap-3">
                         <span className="font-bold text-[#3A332B] text-[14px]">
-                          ₹{itemTotal.toLocaleString('en-IN')}
+                          {formatPaiseToInr(linePaise)}
                         </span>
                         <button
-                          onClick={() => removeFromCart(product.id)}
+                          type="button"
+                          onClick={() => removeFromCart(lineKey, item.variantId)}
                           className="text-[12px] text-red-500 hover:text-red-700 hover:underline transition-colors cursor-pointer"
                         >
                           Remove
@@ -200,16 +272,34 @@ export default function CartSidebar() {
             <div className="flex justify-between items-center text-[15px]">
               <span className="text-[#5C5140]/80">Subtotal</span>
               <span className="font-bold text-[#3A332B] text-[20px] font-serif">
-                ₹{cartTotal.toLocaleString('en-IN')}
+                {summary.subtotalFormatted}
               </span>
             </div>
             <p className="text-[11px] text-[#5C5140]/60 -mt-1">
-              Shipping & taxes calculated at checkout.
+              Shipping &amp; taxes calculated at checkout.
             </p>
 
+            {hasUnavailableItems && (
+              <div className="text-[12px] text-[#9A3424] bg-[#9A3424]/10 border border-[#9A3424]/20 rounded-lg px-3 py-2">
+                Please remove or adjust unavailable items in your basket before proceeding to checkout.
+              </div>
+            )}
+
+            {!hasUnavailableItems && hasVariantItems && (
+              <div className="text-[12px] text-[#5C5140] bg-[#FAF4E8] border border-[#DBD0BC] rounded-lg px-3 py-2">
+                Variant checkout is currently disabled in preview mode until payment integration (Phase 4C).
+              </div>
+            )}
+
             <button
+              type="button"
               onClick={handleCheckout}
-              className="w-full mt-2 py-3.5 bg-[#5F5444] hover:bg-[#3A332B] text-[#FFF9EE] rounded-[10px] font-medium text-[15px] flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-md cursor-pointer"
+              disabled={hasUnavailableItems}
+              className={`w-full mt-2 py-3.5 rounded-[10px] font-medium text-[15px] flex items-center justify-center gap-2 transition-all shadow-md ${
+                hasUnavailableItems
+                  ? 'bg-[#DBD0BC] text-[#5C5140]/60 cursor-not-allowed'
+                  : 'bg-[#5F5444] hover:bg-[#3A332B] text-[#FFF9EE] active:scale-[0.98] cursor-pointer'
+              }`}
             >
               <span>Proceed to Checkout</span>
               <span className="text-lg leading-none">→</span>

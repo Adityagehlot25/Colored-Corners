@@ -11,11 +11,11 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 ## Verification Baseline
 
-- **Verification Date:** `2026-12-04`
+- **Verification Date:** `2026-12-05`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `fec48fd04a77a2a7681b5d0b3ffcacbeb31f3b2e`
-- **Local Working-Tree Scope:** Phase 4A Variant-Aware Commerce Foundation (Migration `004`, nullable `CartItem.variantId` + composite FK + partial unique indexes, `Order.shippingAmount`, `OrderItem.variantId` + immutable server-authoritative purchase snapshots, `InventoryReservation` accounting & cycle-free lock DAG, seller held-reservation/deletion protections, legacy cart/login/inventory safeguards, **93/93** backend tests across 18 suites, **21/21** frontend tests across 5 suites, and doc updates).
-- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-051` capture explicitly deferred Phase 4 post-launch scope. Phase 4A strictly excludes premature product publishing, customer checkout/payment activation, and deferred items.
+- **Baseline Commit:** `31ca73a45c5cfdbc38cc9de3b46c9c98e1608b54`
+- **Local Working-Tree Scope:** Phase 4B Customer Catalogue, Variant Selection & Shopping Basket (`featureFlags.js` `VARIANT_STOREFRONT_ENABLED`, `publicProductService.js`, Migration `005` `202612050005_phase4b_cart_identity_uniqueness.js`, `Cart.js`, `cartService.js`, `cartController.js`, `cartRoutes.js`, `authController.js`, `paymentController.js`, `cartHelpers.js`, `storefrontVariants.js`, `CartContext.jsx`, `CartSidebar.jsx`, `ProductCard.jsx`, `ProductDetail.jsx`, `SizeSelector.jsx`, `LandingPage.jsx`, `OAuthSuccess.jsx`, `Checkout.jsx`, `Navbar.jsx`, plus Phase 4B backend/frontend automated tests and doc updates).
+- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-051` capture explicitly deferred Phase 4 post-launch scope. Phase 4B leaves general product publishing (`Phase 4D`) and variant checkout/payment reservations (`Phase 4C`) gated off, carrying forward legacy deduction/reservation/snapshot/manual-refund concerns to Phase 4C.
 
 ---
 
@@ -116,10 +116,10 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/paymentController.js`, `paymentService.js`, `paymentRoutes.js`, `Order.js`, `frontend/src/pages/Checkout.jsx`.
 
 #### CC-007 — End-to-end product variant persistence
-- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Verified Open (`Phase 1` & `Phase 4A` Backend Foundation Completed; `Phase 4B`–`4D` Integration Remaining) | **Scheduling:** Active (Multi-Phase)
+- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Verified Open (`Phase 1`, `4A`, and `4B` Storefront/Cart Completed; `Phase 4C`–`4D` Checkout, Reservation & Publishing Remaining) | **Scheduling:** Active (Multi-Phase)
 - **Release Gate:** Before publishing variant-managed products or selling items with selectable variants.
-- **Issue:** Phase 1 established `ProductVariant` (`product_variants`), canonicalized JSONB attributes (`color`, `size`), `combinationKey` uniqueness, `inventoryMode`, and seller CRUD APIs. Phase 4A added Migration `004`, nullable `variantId` + composite FKs + partial unique cart indexes on `CartItem` & `OrderItem`, immutable purchase snapshots (`orderFinancialService.js`), `InventoryReservation` accounting & cycle-free locking (`inventoryReservationService.js`), and seller held-reservation/deletion guards. Public `cartController`, `paymentController`, `ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`, and `OrderHistory.jsx` remain legacy-only until Phases 4B–4D.
-- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `CartItem.js`, `OrderItem.js`, `InventoryReservation.js`, `productService.js`, `inventoryReservationService.js`, `orderFinancialService.js`, `cartController.js`, `paymentController.js`, `frontend/src/pages/ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
+- **Issue:** Phase 1 established `ProductVariant`, canonicalized JSONB attributes, and seller CRUD APIs. Phase 4A added Migration `004`, `CartItem`/`OrderItem` `variantId` + composite FKs, immutable purchase snapshots, and `InventoryReservation` primitives. Phase 4B implemented the rollout-gated (`VARIANT_STOREFRONT_ENABLED`) public catalogue/detail DTOs, variant-aware cart APIs (`cartItemId`/`variantId`), `ProductCard`, `ProductDetail` variant selectors, `CartContext`, and `CartSidebar`. `paymentController.js` (`Phase 4C` checkout/reservation integration, ensuring legacy deduction does not bypass held reservations, every reservation-bearing item is accounted for on finalization, snapshots remain immutable, and failed post-capture fulfillment is flagged for manual refund), general publishing (`Phase 4D`), and `OrderHistory.jsx` (`Phase 4D`) remain gated for subsequent subphases.
+- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `CartItem.js`, `OrderItem.js`, `InventoryReservation.js`, `publicProductService.js`, `cartService.js`, `paymentController.js`, `frontend/src/pages/ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
 
 #### CC-008 — Pre-order inventory semantics
 - **Severity:** P1 | **Benefit:** High (correct handling of future-stock/made-to-order items) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
@@ -142,14 +142,14 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `OrderHistory.jsx`.
 
 #### CC-012 — Cart quantity validation and concurrency consistency
-- **Severity:** P1 | **Benefit:** High (reliable basket quantities under malformed or concurrent requests) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `addToCart` and `updateItemQuantity` do not validate that `quantity` is a positive integer, and `addToCart` performs read-then-write outside a transaction/lock.
-- **Files:** `backend/src/controllers/cartController.js`, `Cart.js`, `CartItem.js`, `cartRoutes.js`, `frontend/src/context/CartContext.jsx`.
+- **Severity:** P1 | **Benefit:** High (reliable basket quantities under malformed or concurrent requests) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
+- **Resolution:** Implemented `cartService.js` with strict positive-integer (`1..1000`) validation, strict payload field allowlists, Migration `005` canonical `carts` partial unique indexes (`carts_user_id_uidx`, `carts_guest_id_uidx`), atomic `ON CONFLICT DO NOTHING` + `LOCK.UPDATE` serialization, per-line `cartItemId` endpoints (`/cart/items/:cartItemId`), and `CartContext.jsx` per-line mutation coalescing (`createLineMutationCoordinator`).
+- **Files:** `backend/src/services/cartService.js`, `cartController.js`, `cartRoutes.js`, `Cart.js`, `CartItem.js`, `202612050005_phase4b_cart_identity_uniqueness.js`, `frontend/src/context/CartContext.jsx`, `frontend/src/utils/cartHelpers.js`.
 
 #### CC-013 — Guest cart identity and expiry enforcement
-- **Severity:** P1 | **Benefit:** High (reliable guest cart isolation and lifecycle cleanup) | **Effort:** M | **Verification:** Potential Risk — Investigation Required | **Scheduling:** Deferred
-- **Issue:** `Cart.expiresAt` (7 days) is set on creation in `addToCart` but never checked on `getCart`/`updateItemQuantity` or purged; `getIdentity` silently falls back to `guestId` when a Bearer token is invalid and does not check `isSuspended`.
-- **Files:** `backend/src/controllers/cartController.js`, `Cart.js`, `authMiddleware.js`, `frontend/src/context/CartContext.jsx`.
+- **Severity:** P1 | **Benefit:** High (reliable guest cart isolation and lifecycle cleanup) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
+- **Resolution:** `cartService.resolveCartIdentity` validates `x-guest-id` strictly as `guest_<uuid>`, rejects invalid/expired Bearer tokens (`401`) and suspended accounts (`403`) without silent guest downgrade, and enforces the 7-day `expiresAt` policy across read, add, update, delete, and merge by purging expired guest carts rather than reviving stale items.
+- **Files:** `backend/src/services/cartService.js`, `cartController.js`, `Cart.js`, `frontend/src/context/CartContext.jsx`.
 
 #### CC-015 — Controlled database migrations
 - **Severity:** P1 | **Benefit:** Very High (predictable, reviewable schema evolution) | **Effort:** L | **Verification:** Partially Resolved Locally — Ongoing Scope Remaining | **Scheduling:** Planned
@@ -190,9 +190,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `frontend/src/pages/Profile.jsx`, `backend/src/utils/jwt.js`, `authController.js`, `authRoutes.js`.
 
 #### CC-021 — Guest cart merge during Google OAuth
-- **Severity:** P2 | **Benefit:** High (consistent basket continuity across login methods) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** Local `login` merges `guestId` carts, whereas `googleCallback` + `OAuthSuccess.jsx` does not. Related to `CC-035` (merge atomicity). See [DECISIONS.md ADR-004](./DECISIONS.md#adr-004-guest-cart-persistence--login-merge).
-- **Files:** `backend/src/controllers/authController.js`, `oauthService.js`, `frontend/src/pages/OAuthSuccess.jsx`, `CartContext.jsx`.
+- **Severity:** P2 | **Benefit:** High (consistent basket continuity across login methods) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
+- **Resolution:** Added authenticated `POST /cart/merge` (`protect`) backed by transactional `cartService.mergeGuestCart`, invoked post-authentication from `OAuthSuccess.jsx` using local `guestId` without exposing guest capabilities in OAuth redirect URLs. Verified with controlled Google OAuth provider doubles.
+- **Files:** `backend/src/services/cartService.js`, `cartController.js`, `cartRoutes.js`, `frontend/src/pages/OAuthSuccess.jsx`, `CartContext.jsx`.
 
 #### CC-022 — Sold-out catalogue visibility
 - **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Decision Finalized (`ADR-022`) — Phase 4D Implementation Remaining | **Scheduling:** Planned (`Phase 4D`)
@@ -260,9 +260,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `frontend/src/App.jsx`, `frontend/vite.config.js`, `frontend/package.json`.
 
 #### CC-035 — Transactional guest cart merge
-- **Severity:** P2 | **Benefit:** High (prevents lost/duplicated cart items under concurrent logins) | **Effort:** M | **Verification:** Potential Risk — Investigation Required | **Scheduling:** Deferred
-- **Issue:** `authController.js` (`login`) merges `CartItem` rows in a loop without a Sequelize transaction or stock-cap re-check. Related to `CC-021`.
-- **Files:** `backend/src/controllers/authController.js`, `Cart.js`, `CartItem.js`, `cartController.js`.
+- **Severity:** P2 | **Benefit:** High (prevents lost/duplicated cart items under concurrent logins) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
+- **Resolution:** Replaced the non-transactional merge loop in `authController.login` with shared `cartService.mergeGuestCart({ userId, guestId })` (`userCart -> guestCart -> Product -> ProductVariant` lock order), combining matching `(productId, variantId)` quantities up to authoritative `availableStock`, preserving distinct variants, retaining unavailable lines as `isAvailable: false`, ignoring/purging expired guest carts, and consuming the guest cart atomically once.
+- **Files:** `backend/src/services/cartService.js`, `authController.js`, `cartController.js`, `Cart.js`, `CartItem.js`.
 
 #### CC-036 — Backend scripts and CI workflow
 - **Severity:** P2 | **Benefit:** Medium (repeatable dev, start, lint, and CI verification) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred

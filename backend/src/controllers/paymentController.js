@@ -20,8 +20,19 @@ exports.initiateCheckout = async (req, res) => {
     const requestedQtyByProductId = new Map();
 
     for (const item of cartItems) {
-      const productId = item?.product?.id;
-      const qty = item?.qty;
+      if (
+        (item?.variantId !== null && item?.variantId !== undefined) ||
+        (item?.variant !== null && item?.variant !== undefined) ||
+        item?.product?.inventoryMode === INVENTORY_MODES.VARIANT
+      ) {
+        return res.status(409).json({
+          message:
+            'Variant-managed items are not yet enabled for checkout. Please remove variant items to continue with legacy checkout.',
+        });
+      }
+
+      const productId = item?.product?.id ?? item?.productId;
+      const qty = item?.qty ?? item?.quantity;
 
       if (!isValidUuid(productId)) {
         return res.status(400).json({ message: 'Each checkout item must include a valid product ID.' });
@@ -38,10 +49,12 @@ exports.initiateCheckout = async (req, res) => {
 
     // 1. Validate availability, compatibility boundary, stock, and totals from DB
     for (const item of cartItems) {
-      const dbProduct = await Product.findByPk(item.product.id);
+      const productId = item?.product?.id ?? item?.productId;
+      const qty = item?.qty ?? item?.quantity;
+      const dbProduct = await Product.findByPk(productId);
 
       if (!dbProduct) {
-        return res.status(400).json({ message: `Item ${item.product.name || item.product.id} is invalid or no longer available.` });
+        return res.status(400).json({ message: `Item ${item?.product?.name || productId} is invalid or no longer available.` });
       }
 
       if (dbProduct.inventoryMode !== INVENTORY_MODES.LEGACY) {
@@ -61,11 +74,11 @@ exports.initiateCheckout = async (req, res) => {
         return res.status(400).json({ message: `Item ${dbProduct.name} is invalid or out of stock.` });
       }
 
-      calculatedPaise += priceStringToPaise(dbProduct.price) * item.qty;
+      calculatedPaise += priceStringToPaise(dbProduct.price) * qty;
 
       validatedItems.push({
         productId: dbProduct.id,
-        quantity: item.qty,
+        quantity: qty,
         priceAtPurchase: dbProduct.price,
       });
     }

@@ -4,16 +4,19 @@ import { useCart } from '../context/CartContext';
 import { SearchIcon, CompanyNameText, BrandLogo } from './icons';
 
 export default function Navbar() {
-  const { cart, setIsCartOpen } = useCart();
+  const { cart, setIsCartOpen, resetSessionCart } = useCart();
   const navigate = useNavigate();
 
   const token = localStorage.getItem('token');
   const isLoggedIn = !!token;
 
-  const totalItems = cart.reduce((sum, item) => sum + item.qty, 0);
+  const totalItems = cart.reduce((sum, item) => sum + (item.qty || 0), 0);
 
   const handleLogout = () => {
     localStorage.removeItem('token');
+    if (resetSessionCart) {
+      resetSessionCart();
+    }
     window.location.href = '/signin';
   };
 

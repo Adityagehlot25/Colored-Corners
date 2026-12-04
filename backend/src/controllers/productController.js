@@ -1,40 +1,14 @@
 const { Op } = require('sequelize');
-const { sequelize, Product, ProductVariant, ProductImage } = require('../models');
-const { INVENTORY_MODES } = require('../constants/productConstants');
+const { Product, ProductVariant, ProductImage } = require('../models');
 const { IMAGE_STATES } = require('../constants/mediaConstants');
-const { isValidUuid } = require('../validators/productValidator');
 const productService = require('../services/productService');
+const publicProductService = require('../services/publicProductService');
 
-// 1. PUBLIC: Get all active legacy products with Search, Filters, and Out-of-Stock sorting (BR-SRCH-01)
+// 1. PUBLIC: Get public products with Search, Filters, and Sold-Out sorting (BR-SRCH-01)
 exports.getAllProducts = async (req, res) => {
   try {
     const { q, category } = req.query;
-    const whereClause = {
-      status: 'ACTIVE',
-      inventoryMode: INVENTORY_MODES.LEGACY,
-    };
-
-    if (typeof category === 'string' && category && category !== 'All') {
-      whereClause.category = category;
-    }
-
-    if (typeof q === 'string' && q.trim()) {
-      const sanitizedQuery = q.trim().slice(0, 100);
-      whereClause[Op.or] = [
-        { name: { [Op.iLike]: `%${sanitizedQuery}%` } },
-        { desc: { [Op.iLike]: `%${sanitizedQuery}%` } },
-        { sku: { [Op.iLike]: `%${sanitizedQuery}%` } },
-      ];
-    }
-
-    const products = await Product.findAll({
-      where: whereClause,
-      order: [
-        [sequelize.literal('"pStock" > 0'), 'DESC'],
-        ['createdAt', 'DESC'],
-      ],
-    });
-
+    const products = await publicProductService.listPublicProducts({ q, category });
     return res.status(200).json(products);
   } catch (error) {
     console.error('Search Engine Error:', error);
@@ -42,20 +16,10 @@ exports.getAllProducts = async (req, res) => {
   }
 };
 
-// 2. PUBLIC: Get a single legacy non-draft product by ID
+// 2. PUBLIC: Get a single public non-draft product by ID
 exports.getProductById = async (req, res) => {
   try {
-    if (!isValidUuid(req.params.id)) {
-      return res.status(404).json({ message: 'Product not found.' });
-    }
-
-    const product = await Product.findOne({
-      where: {
-        id: req.params.id,
-        inventoryMode: INVENTORY_MODES.LEGACY,
-        status: { [Op.ne]: 'DRAFT' },
-      },
-    });
+    const product = await publicProductService.getPublicProductById(req.params.id);
 
     if (!product) {
       return res.status(404).json({ message: 'Product not found.' });

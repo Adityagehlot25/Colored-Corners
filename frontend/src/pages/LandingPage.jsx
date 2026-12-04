@@ -3,7 +3,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
-import { useCart } from '../context/CartContext';
 import { BasketIcon, QuestionMark, TestimonialIcon } from '../components/icons';
 import { ProductCard, TestimonialCard } from '../components/common';
 
@@ -51,7 +50,6 @@ const CategoryCard = ({ title, imageSrc, categoryParam }) => {
 };
 
 export default function LandingPage() {
-  const { addToCart } = useCart();
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [scrollState, setScrollState] = useState({
@@ -505,7 +503,6 @@ export default function LandingPage() {
                     price={item.price}
                     originalPrice={item.originalPrice || item.mrp}
                     image={item.imgs?.[0] || item.image}
-                    onAddToCart={() => addToCart(item)}
                   />
                 </div>
               ))

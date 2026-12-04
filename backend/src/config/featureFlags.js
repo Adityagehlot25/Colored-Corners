@@ -28,7 +28,18 @@ function isProductReviewsEnabled() {
   return parseBooleanFlag(process.env.PRODUCT_REVIEWS_ENABLED, false);
 }
 
+/**
+ * Returns whether variant-managed products are exposed on the public storefront
+ * and variant-aware cart endpoints. Strictly fail-closed (defaults to false).
+ *
+ * @returns {boolean}
+ */
+function isVariantStorefrontEnabled() {
+  return parseBooleanFlag(process.env.VARIANT_STOREFRONT_ENABLED, false);
+}
+
 module.exports = {
   parseBooleanFlag,
   isProductReviewsEnabled,
+  isVariantStorefrontEnabled,
 };

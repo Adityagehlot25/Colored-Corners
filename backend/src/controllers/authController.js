@@ -1,6 +1,7 @@
 const oauthService = require('../services/oauthService');
 const { generateToken } = require('../utils/jwt');
-const { User, Cart, CartItem } = require('../models');
+const { User } = require('../models');
+const cartService = require('../services/cartService');
 const crypto = require('crypto');
 const sendEmail = require('../utils/sendEmail');
 
@@ -162,41 +163,10 @@ exports.login = async (req, res) => {
     }
     // ==
 
-    // --- THE CART MERGE LOGIC (PHASE 4) ---
-    if (guestId) {
-      const guestCart = await Cart.findOne({ where: { guestId } });
-      
-      if (guestCart) {
-        const userCart = await Cart.findOne({ where: { userId: user.id } });
-        
-        if (userCart) {
-          // Both carts exist: Move guest items into the user's existing cart
-          const guestItems = await CartItem.findAll({ where: { cartId: guestCart.id } });
-          for (let item of guestItems) {
-            const existingItem = await CartItem.findOne({
-              where: {
-                cartId: userCart.id,
-                productId: item.productId,
-                variantId: item.variantId ?? null,
-              },
-            });
-            if (existingItem) {
-              existingItem.quantity += item.quantity;
-              await existingItem.save();
-            } else {
-              item.cartId = userCart.id;
-              await item.save();
-            }
-          }
-          await guestCart.destroy(); // Destroy the old guest cart
-        } else {
-          // Only the guest cart exists: Transfer ownership to the logged-in user
-          guestCart.userId = user.id;
-          guestCart.guestId = null;
-          guestCart.expiresAt = null; // Remove the 7-day guest expiration!
-          await guestCart.save();
-        }
-      }
+    // --- TRANSACTIONAL CART MERGE LOGIC (PHASE 4B) ---
+    let cartMerge = { merged: false, expired: false, adjustments: [] };
+    if (guestId && cartService.isValidGuestId(guestId)) {
+      cartMerge = await cartService.mergeGuestCart({ userId: user.id, guestId });
     }
     // --------------------------------------
 
@@ -205,6 +175,7 @@ exports.login = async (req, res) => {
     res.status(200).json({
       message: 'Login successful',
       token,
+      cartMerge,
       user: {
         id: user.id,
         firstName: user.firstName,
