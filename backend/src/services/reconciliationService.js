@@ -81,6 +81,45 @@ function getEffectiveOrderExpiryDate(order, heldReservations) {
   return new Date(order.createdAt);
 }
 
+const TERMINAL_OR_PROGRESSED_PAYMENT_STATES = new Set([
+  PAYMENT_STATES.FINALIZED,
+  PAYMENT_STATES.CAPTURED_PENDING_FINALIZATION,
+  PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
+  PAYMENT_STATES.EXTERNALLY_RESOLVED,
+  PAYMENT_STATES.CANCELLED,
+]);
+
+/**
+ * Re-reads Order under a row lock after external provider calls so delayed
+ * reconciliation results never overwrite newer payments, cancellations, or terminal states.
+ */
+async function updateOrderConditionallyUnderLock(orderId, applyFn) {
+  return sequelize.transaction(async (transaction) => {
+    const lockedOrder = await Order.findByPk(orderId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+    if (!lockedOrder) {
+      return { updated: false, reason: 'ORDER_NOT_FOUND' };
+    }
+    if (
+      lockedOrder.status !== 'PENDING' ||
+      TERMINAL_OR_PROGRESSED_PAYMENT_STATES.has(lockedOrder.paymentState)
+    ) {
+      return { updated: false, reason: 'ORDER_TERMINAL_OR_PROGRESSED', order: lockedOrder };
+    }
+
+    const patch = applyFn(lockedOrder);
+    if (!patch || Object.keys(patch).length === 0) {
+      return { updated: false, reason: 'NO_CHANGES', order: lockedOrder };
+    }
+
+    Object.assign(lockedOrder, patch);
+    await lockedOrder.save({ transaction });
+    return { updated: true, order: lockedOrder };
+  });
+}
+
 async function expireOrderWithoutCapturedPayment({
   orderId,
   effectiveNow,
@@ -98,9 +137,9 @@ async function expireOrderWithoutCapturedPayment({
 
     if (
       lockedOrder.status !== 'PENDING' ||
-      lockedOrder.paymentState === PAYMENT_STATES.FINALIZED ||
-      lockedOrder.paymentState === PAYMENT_STATES.CAPTURED_PENDING_FINALIZATION ||
-      lockedOrder.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+      TERMINAL_OR_PROGRESSED_PAYMENT_STATES.has(lockedOrder.paymentState) ||
+      lockedOrder.rzpPaymentId ||
+      lockedOrder.paidAt
     ) {
       return { transitioned: false, reason: 'ORDER_NOT_EXPIRABLE' };
     }
@@ -170,16 +209,22 @@ async function reconcileSingleOrder({
 
     if (!attempt && order.rzpOrderId) {
       const payments = await paymentService.fetchRzpOrderPayments(order.rzpOrderId);
-      const captured = payments.find((p) => p && (p.status === 'captured' || p.captured === true));
-      if (captured) {
-        const fin = await paymentFinalizationService.recordAndFinalizeCapturedPayment({
-          orderId: order.id,
-          paymentEntity: captured,
-          source: PAYMENT_ATTEMPT_SOURCES.RECONCILIATION,
-          now: effectiveAsOf,
-        });
+      const capturedList = (payments || [])
+        .filter((p) => p && (p.status === 'captured' || p.captured === true))
+        .sort((a, b) => (Number(a.created_at || 0) - Number(b.created_at || 0)) || String(a.id).localeCompare(String(b.id)));
+      if (capturedList.length > 0) {
+        let lastOutcome = null;
+        for (const cap of capturedList) {
+          const fin = await paymentFinalizationService.recordAndFinalizeCapturedPayment({
+            orderId: order.id,
+            paymentEntity: cap,
+            source: PAYMENT_ATTEMPT_SOURCES.RECONCILIATION,
+            now: effectiveAsOf,
+          });
+          lastOutcome = fin;
+        }
         return {
-          action: fin.manualResolutionRequired ? 'MANUAL_RESOLUTION' : 'FINALIZED',
+          action: lastOutcome?.manualResolutionRequired ? 'MANUAL_RESOLUTION' : 'FINALIZED',
         };
       }
     }
@@ -232,39 +277,50 @@ async function reconcileSingleOrder({
       );
       if (matched) {
         activeRzpOrderId = matched.id;
-        await Order.update(
-          {
+        const linkRes = await updateOrderConditionallyUnderLock(order.id, (lockedOrder) => {
+          if (lockedOrder.rzpOrderId && lockedOrder.rzpOrderId !== activeRzpOrderId) {
+            return null;
+          }
+          return {
             rzpOrderId: activeRzpOrderId,
             providerOrderError: null,
             providerOrderLeaseUntil: null,
-            ...(order.paymentState === PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN ||
-            order.paymentState === PAYMENT_STATES.INITIATED
+            ...(lockedOrder.paymentState === PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN ||
+            lockedOrder.paymentState === PAYMENT_STATES.INITIATED
               ? { paymentState: PAYMENT_STATES.AWAITING_PAYMENT }
               : {}),
-          },
-          { where: { id: order.id } }
-        );
+          };
+        });
+        if (!linkRes.updated && linkRes.order?.rzpOrderId) {
+          activeRzpOrderId = linkRes.order.rzpOrderId;
+        }
+        if (linkRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+          return { action: 'SKIPPED_RACE' };
+        }
       }
     } catch (providerErr) {
       const sanitizedErr = paymentService.sanitizePaymentProviderError(providerErr);
       if (pastUncertainGrace && heldReservations.length > 0) {
-        await expireOrderWithoutCapturedPayment({
+        const expRes = await expireOrderWithoutCapturedPayment({
           orderId: order.id,
           effectiveNow: effectiveAsOf,
           reconcilePendingCheck: true,
           lastReconcileError: sanitizedErr,
         });
-        return { action: 'EXPIRED_WITH_PENDING_PROVIDER_CHECK', providerError: sanitizedErr };
+        return {
+          action: expRes.transitioned ? 'EXPIRED_WITH_PENDING_PROVIDER_CHECK' : 'SKIPPED_RACE',
+          providerError: sanitizedErr,
+        };
       }
 
-      await Order.update(
-        {
-          reconcilePendingCheck: true,
-          lastReconcileAttemptAt: effectiveAsOf,
-          lastReconcileError: sanitizedErr,
-        },
-        { where: { id: order.id } }
-      );
+      const updRes = await updateOrderConditionallyUnderLock(order.id, () => ({
+        reconcilePendingCheck: true,
+        lastReconcileAttemptAt: effectiveAsOf,
+        lastReconcileError: sanitizedErr,
+      }));
+      if (updRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+        return { action: 'SKIPPED_RACE' };
+      }
       return { action: 'HELD_PROVIDER_UNCERTAIN', providerError: sanitizedErr };
     }
   }
@@ -277,23 +333,23 @@ async function reconcileSingleOrder({
       const keepPendingCheck = wasUncertainCreation && !pastUncertainGrace;
 
       if (order.paymentState === PAYMENT_STATES.EXPIRED && heldReservations.length === 0) {
-        await Order.update(
-          {
-            reconcilePendingCheck: keepPendingCheck,
-            lastReconcileAttemptAt: effectiveAsOf,
-          },
-          { where: { id: order.id } }
-        );
+        const updRes = await updateOrderConditionallyUnderLock(order.id, () => ({
+          reconcilePendingCheck: keepPendingCheck,
+          lastReconcileAttemptAt: effectiveAsOf,
+        }));
+        if (updRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+          return { action: 'SKIPPED_RACE' };
+        }
         return { action: keepPendingCheck ? 'HELD_PROVIDER_UNCERTAIN' : 'EXPIRED' };
       }
 
-      await expireOrderWithoutCapturedPayment({
+      const expRes = await expireOrderWithoutCapturedPayment({
         orderId: order.id,
         effectiveNow: effectiveAsOf,
         reconcilePendingCheck: keepPendingCheck,
         lastReconcileError: null,
       });
-      return { action: 'EXPIRED' };
+      return { action: expRes.transitioned ? 'EXPIRED' : 'SKIPPED_RACE' };
     }
     return { action: 'SKIPPED_NO_RZP_ORDER' };
   }
@@ -305,23 +361,26 @@ async function reconcileSingleOrder({
   } catch (providerErr) {
     const sanitizedErr = paymentService.sanitizePaymentProviderError(providerErr);
     if (pastUncertainGrace && heldReservations.length > 0) {
-      await expireOrderWithoutCapturedPayment({
+      const expRes = await expireOrderWithoutCapturedPayment({
         orderId: order.id,
         effectiveNow: effectiveAsOf,
         reconcilePendingCheck: true,
         lastReconcileError: sanitizedErr,
       });
-      return { action: 'EXPIRED_WITH_PENDING_PROVIDER_CHECK', providerError: sanitizedErr };
+      return {
+        action: expRes.transitioned ? 'EXPIRED_WITH_PENDING_PROVIDER_CHECK' : 'SKIPPED_RACE',
+        providerError: sanitizedErr,
+      };
     }
 
-    await Order.update(
-      {
-        reconcilePendingCheck: true,
-        lastReconcileAttemptAt: effectiveAsOf,
-        lastReconcileError: sanitizedErr,
-      },
-      { where: { id: order.id } }
-    );
+    const updRes = await updateOrderConditionallyUnderLock(order.id, () => ({
+      reconcilePendingCheck: true,
+      lastReconcileAttemptAt: effectiveAsOf,
+      lastReconcileError: sanitizedErr,
+    }));
+    if (updRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+      return { action: 'SKIPPED_RACE' };
+    }
     return { action: 'HELD_PROVIDER_UNCERTAIN', providerError: sanitizedErr };
   }
 
@@ -337,18 +396,26 @@ async function reconcileSingleOrder({
     }
   }
 
-  const capturedPayment = payments.find(
-    (p) => p && (p.status === 'captured' || p.captured === true)
-  );
-  if (capturedPayment) {
-    const fin = await paymentFinalizationService.recordAndFinalizeCapturedPayment({
-      orderId: order.id,
-      paymentEntity: capturedPayment,
-      source: PAYMENT_ATTEMPT_SOURCES.RECONCILIATION,
-      now: effectiveAsOf,
-    });
+  // Record & finalize ALL captured payments in chronological order so secondary captures are never ignored
+  const capturedPayments = (payments || [])
+    .filter((p) => p && (p.status === 'captured' || p.captured === true))
+    .sort((a, b) => (Number(a.created_at || 0) - Number(b.created_at || 0)) || String(a.id).localeCompare(String(b.id)));
+  if (capturedPayments.length > 0) {
+    let anyFinalized = false;
+    let anyManualResolution = false;
+    for (const cap of capturedPayments) {
+      const fin = await paymentFinalizationService.recordAndFinalizeCapturedPayment({
+        orderId: order.id,
+        paymentEntity: cap,
+        source: PAYMENT_ATTEMPT_SOURCES.RECONCILIATION,
+        now: effectiveAsOf,
+      });
+      if (fin.finalized) anyFinalized = true;
+      if (fin.manualResolutionRequired) anyManualResolution = true;
+    }
     return {
-      action: fin.manualResolutionRequired ? 'MANUAL_RESOLUTION' : 'FINALIZED',
+      action: anyManualResolution && !anyFinalized ? 'MANUAL_RESOLUTION' : anyFinalized ? 'FINALIZED' : 'MANUAL_RESOLUTION',
+      hasDuplicateResolution: anyFinalized && anyManualResolution,
     };
   }
 
@@ -362,21 +429,24 @@ async function reconcileSingleOrder({
     });
 
     if (!pastUncertainGrace) {
-      await Order.update(
-        { lastReconcileAttemptAt: effectiveAsOf, reconcilePendingCheck: true },
-        { where: { id: order.id } }
-      );
+      const updRes = await updateOrderConditionallyUnderLock(order.id, () => ({
+        lastReconcileAttemptAt: effectiveAsOf,
+        reconcilePendingCheck: true,
+      }));
+      if (updRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+        return { action: 'SKIPPED_RACE' };
+      }
       return { action: 'HELD_AUTHORIZED_GRACE' };
     }
 
     // Release hold past bounded authorized grace window while retaining reconcilePendingCheck=true
-    await expireOrderWithoutCapturedPayment({
+    const expRes = await expireOrderWithoutCapturedPayment({
       orderId: order.id,
       effectiveNow: effectiveAsOf,
       reconcilePendingCheck: true,
       lastReconcileError: 'Authorized payment remained uncaptured past bounded reservation hold grace window.',
     });
-    return { action: 'EXPIRED_AUTHORIZED_PAST_GRACE' };
+    return { action: expRes.transitioned ? 'EXPIRED_AUTHORIZED_PAST_GRACE' : 'SKIPPED_RACE' };
   }
 
   // No captured or authorized payment found on Razorpay -> safe to expire if past TTL
@@ -391,14 +461,14 @@ async function reconcileSingleOrder({
   }
 
   if (order.reconcilePendingCheck) {
-    await Order.update(
-      {
-        reconcilePendingCheck: false,
-        lastReconcileAttemptAt: effectiveAsOf,
-        lastReconcileError: null,
-      },
-      { where: { id: order.id } }
-    );
+    const updRes = await updateOrderConditionallyUnderLock(order.id, () => ({
+      reconcilePendingCheck: false,
+      lastReconcileAttemptAt: effectiveAsOf,
+      lastReconcileError: null,
+    }));
+    if (updRes.reason === 'ORDER_TERMINAL_OR_PROGRESSED') {
+      return { action: 'SKIPPED_RACE' };
+    }
   }
 
   return { action: 'RECONCILED_NO_PAYMENT' };

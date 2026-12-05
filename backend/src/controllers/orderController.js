@@ -10,7 +10,7 @@ const {
   PaymentAttempt,
   PaymentResolution,
 } = require('../models');
-const { INVENTORY_MODES } = require('../constants/productConstants');
+const { INVENTORY_MODES, MAX_PG_INT } = require('../constants/productConstants');
 const {
   PAYMENT_STATES,
   PAYMENT_ENVIRONMENTS,
@@ -20,7 +20,10 @@ const {
 } = require('../constants/commerceConstants');
 const { isValidUuid, priceStringToPaise } = require('../validators/productValidator');
 const { formatOrderItemDisplay } = require('../services/orderFinancialService');
-const { getDatabaseNow } = require('../services/inventoryReservationService');
+const {
+  getDatabaseNow,
+  evaluateOrderReservationCompleteness,
+} = require('../services/inventoryReservationService');
 const { computeDerivedParentMetrics, deriveProductLifecycleStatus } = require('../utils/productMetrics');
 
 const CONTROL_CHAR_REGEX = /[\x00-\x1F\x7F]/;
@@ -117,11 +120,58 @@ function formatResolutionSummary(res) {
   };
 }
 
+function pickPrimaryResolution(resolutions = []) {
+  if (!Array.isArray(resolutions) || resolutions.length === 0) return null;
+  const unresolvedStatuses = new Set(['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED']);
+  const sorted = [...resolutions].sort((a, b) => {
+    const aUnres = unresolvedStatuses.has(a?.status) ? 0 : 1;
+    const bUnres = unresolvedStatuses.has(b?.status) ? 0 : 1;
+    if (aUnres !== bUnres) return aUnres - bUnres;
+    const tA = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return tB - tA;
+  });
+  return sorted[0] || null;
+}
+
+function evaluateConsumedReservationEligibility(order, orderItems = [], reservations = []) {
+  if (!Array.isArray(orderItems) || orderItems.length === 0) {
+    return { ok: false, reason: 'Order contains no line items.' };
+  }
+  if (!Array.isArray(reservations) || reservations.length === 0) {
+    return {
+      ok: false,
+      isHistoricalMissingReservations: true,
+      reason:
+        'Automatic inventory restoration and reservation verification are unavailable for historical orders without durable inventory reservation records because stock deduction cannot be established reliably.',
+    };
+  }
+  const completeness = evaluateOrderReservationCompleteness({
+    orderId: order.id,
+    orderItems,
+    reservations,
+  });
+  if (!completeness.complete) {
+    return { ok: false, reason: completeness.reason };
+  }
+  const unconsumed = reservations.filter((r) => r.state !== RESERVATION_STATES.CONSUMED);
+  if (unconsumed.length > 0) {
+    return {
+      ok: false,
+      reason: 'Order inventory reservations are not completely consumed.',
+    };
+  }
+  return { ok: true, reason: null };
+}
+
 function getVerificationClassification(plainOrder, { reservationCount = 0 } = {}) {
   if (plainOrder.paymentState !== null && plainOrder.paymentState !== undefined) {
+    const isVerifiedSettled =
+      plainOrder.paymentState === PAYMENT_STATES.FINALIZED ||
+      plainOrder.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED;
     return {
       isHistoricalUnverified: false,
-      verificationStatus: 'VERIFIED_PHASE_4C',
+      verificationStatus: isVerifiedSettled ? 'VERIFIED_PHASE_4C' : 'PENDING_OR_UNRESOLVED',
     };
   }
   if (plainOrder.rzpPaymentId || reservationCount > 0) {
@@ -136,39 +186,74 @@ function getVerificationClassification(plainOrder, { reservationCount = 0 } = {}
   };
 }
 
-function getStaffAllowedTransitions(plainOrder) {
-  const isPhase4cManaged =
-    plainOrder.paymentState !== null && plainOrder.paymentState !== undefined;
+function getStaffAllowedTransitions(
+  plainOrder,
+  { isPhase4cManaged = null, hasCompleteConsumedCoverage = false } = {}
+) {
+  const managed =
+    isPhase4cManaged !== null
+      ? isPhase4cManaged
+      : plainOrder.paymentState !== null && plainOrder.paymentState !== undefined;
   if (plainOrder.status === 'PENDING') {
-    return isPhase4cManaged ? [] : ['CANCELLED'];
+    return managed ? [] : ['CANCELLED'];
   }
-  if (
-    isPhase4cManaged &&
-    (plainOrder.status === 'PAID' || plainOrder.status === 'PROCESSING') &&
-    plainOrder.paymentState !== PAYMENT_STATES.FINALIZED
-  ) {
-    return [];
+  if (!managed) {
+    return ORDINARY_FULFILLMENT_TRANSITIONS[plainOrder.status] || [];
   }
-  return ORDINARY_FULFILLMENT_TRANSITIONS[plainOrder.status] || [];
+
+  const baseTransitions = ORDINARY_FULFILLMENT_TRANSITIONS[plainOrder.status] || [];
+  const next = [];
+  for (const candidate of baseTransitions) {
+    if (candidate === 'CANCELLED') {
+      if (
+        (plainOrder.status === 'PAID' || plainOrder.status === 'PROCESSING') &&
+        [
+          PAYMENT_STATES.FINALIZED,
+          PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
+          PAYMENT_STATES.EXTERNALLY_RESOLVED,
+        ].includes(plainOrder.paymentState)
+      ) {
+        next.push(candidate);
+      }
+    } else if (
+      plainOrder.paymentState === PAYMENT_STATES.FINALIZED &&
+      hasCompleteConsumedCoverage
+    ) {
+      next.push(candidate);
+    }
+  }
+  return next;
 }
 
 function formatStaffOrderDto(order) {
   const plain = typeof order.get === 'function' ? order.get({ plain: true }) : order;
+  const items = Array.isArray(plain.items) ? plain.items : [];
   const reservations = Array.isArray(plain.reservations) ? plain.reservations : [];
-  const hasConsumedReservation = reservations.some(
-    (r) => r.state === RESERVATION_STATES.CONSUMED
-  );
-  const hasLegacyDeductionEvidence =
-    reservations.length === 0 && Boolean(plain.rzpPaymentId || plain.paidAt);
+  const attempts = Array.isArray(plain.paymentAttempts) ? plain.paymentAttempts : [];
+  const isPhase4cManaged =
+    plain.paymentState !== null || reservations.length > 0 || attempts.length > 0;
+  const consumedCheck = evaluateConsumedReservationEligibility(plain, items, reservations);
 
   const verification = getVerificationClassification(plain, {
     reservationCount: reservations.length,
   });
-  const allowedTransitions = getStaffAllowedTransitions(plain);
+  const allowedTransitions = getStaffAllowedTransitions(plain, {
+    isPhase4cManaged,
+    hasCompleteConsumedCoverage: consumedCheck.ok,
+  });
 
   const resolutions = Array.isArray(plain.paymentResolutions)
     ? plain.paymentResolutions.map(formatResolutionSummary)
     : [];
+
+  const canRestoreInventory =
+    plain.status === 'CANCELLED' &&
+    !plain.inventoryRestoredAt &&
+    consumedCheck.ok;
+  const inventoryRestorationBlockedReason =
+    plain.status === 'CANCELLED' && !plain.inventoryRestoredAt && !consumedCheck.ok
+      ? consumedCheck.reason
+      : null;
 
   return {
     id: plain.id,
@@ -204,10 +289,8 @@ function formatStaffOrderDto(order) {
     verificationStatus: verification.verificationStatus,
     allowedTransitions,
     canCancel: allowedTransitions.includes('CANCELLED'),
-    canRestoreInventory:
-      plain.status === 'CANCELLED' &&
-      !plain.inventoryRestoredAt &&
-      (hasConsumedReservation || hasLegacyDeductionEvidence),
+    canRestoreInventory,
+    inventoryRestorationBlockedReason,
     user: plain.user
       ? {
           id: plain.user.id,
@@ -216,27 +299,25 @@ function formatStaffOrderDto(order) {
           lastName: plain.user.lastName,
         }
       : null,
-    items: Array.isArray(plain.items)
-      ? plain.items.map((item) => ({
-          id: item.id,
-          orderId: item.orderId,
-          productId: item.productId,
-          variantId: item.variantId ?? null,
-          quantity: item.quantity,
-          priceAtPurchase: String(item.priceAtPurchase),
-          display: formatOrderItemDisplay(item),
-          product: item.product
-            ? {
-                id: item.product.id,
-                name: item.product.name,
-                sku: item.product.sku,
-                category: item.product.category,
-                imgs: item.product.imgs,
-                sellerId: item.product.sellerId,
-              }
-            : null,
-        }))
-      : [],
+    items: items.map((item) => ({
+      id: item.id,
+      orderId: item.orderId,
+      productId: item.productId,
+      variantId: item.variantId ?? null,
+      quantity: item.quantity,
+      priceAtPurchase: String(item.priceAtPurchase),
+      display: formatOrderItemDisplay(item),
+      product: item.product
+        ? {
+            id: item.product.id,
+            name: item.product.name,
+            sku: item.product.sku,
+            category: item.product.category,
+            imgs: item.product.imgs,
+            sellerId: item.product.sellerId,
+          }
+        : null,
+    })),
     paymentResolutions: resolutions,
   };
 }
@@ -244,7 +325,7 @@ function formatStaffOrderDto(order) {
 function formatCustomerOrderDto(order) {
   const plain = typeof order.get === 'function' ? order.get({ plain: true }) : order;
   const resolutions = Array.isArray(plain.paymentResolutions) ? plain.paymentResolutions : [];
-  const primaryRes = resolutions[0] || null;
+  const primaryRes = pickPrimaryResolution(resolutions);
 
   let manualResolution = null;
   if (
@@ -252,6 +333,17 @@ function formatCustomerOrderDto(order) {
     plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED ||
     primaryRes
   ) {
+    const hasUnresolved =
+      plain.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED ||
+      [
+        MANUAL_RESOLUTION_STATUSES.OPEN,
+        MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL,
+        MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
+      ].includes(primaryRes?.status);
+    const extRefundVerified =
+      !hasUnresolved &&
+      (primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
+        plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
     const requiredPaise = primaryRes
       ? Number(primaryRes.amountPaise || 0)
       : priceStringToPaise(plain.amount);
@@ -263,16 +355,14 @@ function formatCustomerOrderDto(order) {
       required: plain.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
       status:
         primaryRes?.status ||
-        (plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED
+        (extRefundVerified
           ? MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED
           : MANUAL_RESOLUTION_STATUSES.OPEN),
       reasonCode: primaryRes?.reason || null,
       requiredAmountPaise: requiredPaise,
       refundedAmountPaise: refundedPaise,
       outstandingAmountPaise: Math.max(0, requiredPaise - refundedPaise),
-      externalRefundVerified:
-        primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
-        plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED,
+      externalRefundVerified: extRefundVerified,
       partiallyRefunded: primaryRes?.status === MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
       resolvedAt: primaryRes?.resolvedAt || null,
     };
@@ -380,7 +470,13 @@ exports.getSellerOrders = async (req, res) => {
           model: InventoryReservation,
           as: 'reservations',
           required: false,
-          attributes: ['id', 'orderItemId', 'state', 'quantity'],
+          attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'state', 'quantity'],
+        },
+        {
+          model: PaymentAttempt,
+          as: 'paymentAttempts',
+          required: false,
+          attributes: ['id'],
         },
         {
           model: PaymentResolution,
@@ -506,8 +602,15 @@ async function applyOrderStatusTransitionInTransaction({
       };
     }
 
-    const reservationCount = await InventoryReservation.count({
+    const orderItems = await OrderItem.findAll({
       where: { orderId: order.id },
+      order: [['id', 'ASC']],
+      transaction,
+    });
+    const reservations = await InventoryReservation.findAll({
+      where: { orderId: order.id },
+      attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'quantity', 'state'],
+      order: [['id', 'ASC']],
       transaction,
     });
     const paymentAttemptCount = await PaymentAttempt.count({
@@ -515,7 +618,7 @@ async function applyOrderStatusTransitionInTransaction({
       transaction,
     });
     const isPhase4cManagedOrder =
-      order.paymentState !== null || reservationCount > 0 || paymentAttemptCount > 0;
+      order.paymentState !== null || reservations.length > 0 || paymentAttemptCount > 0;
 
     if (isPhase4cManagedOrder && order.status === 'PENDING') {
       await transaction.rollback();
@@ -543,31 +646,42 @@ async function applyOrderStatusTransitionInTransaction({
     }
 
     if (isPhase4cManagedOrder) {
-      // Fulfillment or cancellation of paid orders requires verified financial finalization & consumed reservations
-      if (order.paymentState !== PAYMENT_STATES.FINALIZED) {
-        await transaction.rollback();
-        return {
-          httpStatus: 409,
-          body: {
-            msg: `Order action blocked while paymentState is "${order.paymentState}".`,
-          },
-        };
-      }
-
-      if (reservationCount > 0) {
-        const unconsumedCount = await InventoryReservation.count({
-          where: {
-            orderId: order.id,
-            state: { [Op.ne]: RESERVATION_STATES.CONSUMED },
-          },
-          transaction,
-        });
-        if (unconsumedCount > 0) {
+      if (newStatus === 'CANCELLED') {
+        if (
+          ![
+            PAYMENT_STATES.FINALIZED,
+            PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
+            PAYMENT_STATES.EXTERNALLY_RESOLVED,
+          ].includes(order.paymentState)
+        ) {
           await transaction.rollback();
           return {
             httpStatus: 409,
             body: {
-              msg: 'Order cannot progress because inventory reservations are not completely consumed.',
+              msg: `Order action blocked while paymentState is "${order.paymentState}".`,
+            },
+          };
+        }
+      } else {
+        // Ordinary fulfillment (`PROCESSING`, `SHIPPED`, `DELIVERED`) requires verified FINALIZED payment
+        // AND complete matching CONSUMED reservation coverage for every order item.
+        if (order.paymentState !== PAYMENT_STATES.FINALIZED) {
+          await transaction.rollback();
+          return {
+            httpStatus: 409,
+            body: {
+              msg: `Order fulfillment blocked while paymentState is "${order.paymentState}".`,
+            },
+          };
+        }
+
+        const eligibility = evaluateConsumedReservationEligibility(order, orderItems, reservations);
+        if (!eligibility.ok) {
+          await transaction.rollback();
+          return {
+            httpStatus: 409,
+            body: {
+              msg: `Order cannot enter fulfillment: ${eligibility.reason}`,
             },
           };
         }
@@ -729,7 +843,8 @@ async function applyOrderStatusTransitionInTransaction({
             },
           ],
         },
-        { model: InventoryReservation, as: 'reservations', attributes: ['id', 'orderItemId', 'state', 'quantity'] },
+        { model: InventoryReservation, as: 'reservations', attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'state', 'quantity'] },
+        { model: PaymentAttempt, as: 'paymentAttempts', required: false, attributes: ['id'] },
         { model: PaymentResolution, as: 'paymentResolutions', required: false },
       ],
     });
@@ -845,31 +960,20 @@ exports.restoreCancelledOrderInventory = async (req, res) => {
 
     const prelimReservations = await InventoryReservation.findAll({
       where: { orderId: order.id },
-      attributes: ['id', 'orderItemId', 'productId', 'variantId', 'quantity', 'state'],
+      attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'quantity', 'state'],
       order: [['id', 'ASC']],
       transaction,
     });
 
-    if (prelimReservations.length > 0) {
-      const consumedCount = prelimReservations.filter(
-        (r) => r.state === RESERVATION_STATES.CONSUMED
-      ).length;
-      if (consumedCount === 0) {
-        await transaction.rollback();
-        return res.status(409).json({
-          msg: 'No consumed inventory deductions exist for this order; nothing to restore.',
-        });
-      }
-      if (consumedCount !== orderItems.length) {
-        await transaction.rollback();
-        return res.status(409).json({
-          msg: 'Order reservation coverage is incomplete and cannot be automatically restored.',
-        });
-      }
-    } else if (!order.rzpPaymentId && !order.paidAt) {
+    const consumedEligibility = evaluateConsumedReservationEligibility(
+      order,
+      orderItems,
+      prelimReservations
+    );
+    if (!consumedEligibility.ok) {
       await transaction.rollback();
       return res.status(409).json({
-        msg: 'No verified stock deduction record exists for this historical order.',
+        msg: consumedEligibility.reason,
       });
     }
 
@@ -972,11 +1076,21 @@ exports.restoreCancelledOrderInventory = async (req, res) => {
           await transaction.rollback();
           return res.status(409).json({ msg: `Variant ${oi.variantId} no longer matches product.` });
         }
-        variant.stock = Number(variant.stock) + restoreQty;
+        const nextVarStock = Number(variant.stock) + restoreQty;
+        if (!Number.isSafeInteger(nextVarStock) || nextVarStock > MAX_PG_INT) {
+          await transaction.rollback();
+          return res.status(409).json({ msg: `Restoring ${restoreQty} units exceeds maximum stock limit for variant "${variant.sku}".` });
+        }
+        variant.stock = nextVarStock;
         await variant.save({ transaction });
         affectedVariantProductIds.add(product.id);
       } else {
-        product.pStock = Number(product.pStock) + restoreQty;
+        const nextLegacyStock = Number(product.pStock) + restoreQty;
+        if (!Number.isSafeInteger(nextLegacyStock) || nextLegacyStock > MAX_PG_INT) {
+          await transaction.rollback();
+          return res.status(409).json({ msg: `Restoring ${restoreQty} units exceeds maximum stock limit for "${product.name}".` });
+        }
+        product.pStock = nextLegacyStock;
         affectedLegacyProductIds.add(product.id);
       }
 
@@ -1039,7 +1153,8 @@ exports.restoreCancelledOrderInventory = async (req, res) => {
             },
           ],
         },
-        { model: InventoryReservation, as: 'reservations', attributes: ['id', 'orderItemId', 'state', 'quantity'] },
+        { model: InventoryReservation, as: 'reservations', attributes: ['id', 'orderId', 'orderItemId', 'productId', 'variantId', 'state', 'quantity'] },
+        { model: PaymentAttempt, as: 'paymentAttempts', required: false, attributes: ['id'] },
         { model: PaymentResolution, as: 'paymentResolutions', required: false },
       ],
     });

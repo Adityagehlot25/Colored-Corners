@@ -137,8 +137,8 @@ export default function OrderHistory() {
                     </div>
                   </div>
 
-                  {/* Fulfillment Progress Indicator OR Payment/Exception Notice */}
-                  {pres.showProgression ? (
+                  {/* Fulfillment Progress Indicator & Separate Financial/Action Notice */}
+                  {pres.showProgression && (
                     <div className="px-4 py-3 bg-white/[0.015] border-b border-[#222]">
                       <ol className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                         {pres.steps.map((stepLabel, idx) => {
@@ -166,23 +166,23 @@ export default function OrderHistory() {
                         })}
                       </ol>
                     </div>
-                  ) : (
-                    pres.summaryNotice && (
-                      <div className="px-4 py-3 bg-white/[0.015] border-b border-[#222] flex flex-wrap items-center justify-between gap-3 text-xs text-gray-300">
-                        <p>{pres.summaryNotice}</p>
-                        {order.status === 'PENDING' &&
-                          ['INITIATED', 'PROVIDER_ORDER_UNCERTAIN', 'AWAITING_PAYMENT'].includes(
-                            order.paymentState
-                          ) && (
-                            <Link
-                              to="/checkout"
-                              className="px-3 py-1 rounded-md bg-white/10 border border-[#444] text-white font-medium hover:bg-white/15"
-                            >
-                              Resume Checkout
-                            </Link>
-                          )}
-                      </div>
-                    )
+                  )}
+
+                  {pres.summaryNotice && (
+                    <div className="px-4 py-3 bg-white/[0.015] border-b border-[#222] flex flex-wrap items-center justify-between gap-3 text-xs text-gray-300">
+                      <p>{pres.summaryNotice}</p>
+                      {order.status === 'PENDING' &&
+                        ['INITIATED', 'PROVIDER_ORDER_UNCERTAIN', 'AWAITING_PAYMENT'].includes(
+                          order.paymentState
+                        ) && (
+                          <Link
+                            to="/checkout"
+                            className="px-3 py-1 rounded-md bg-white/10 border border-[#444] text-white font-medium hover:bg-white/15"
+                          >
+                            Resume Checkout
+                          </Link>
+                        )}
+                    </div>
                   )}
 
                   {/* Order Line Items (Snapshot-Aware) */}

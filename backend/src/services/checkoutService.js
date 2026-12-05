@@ -119,6 +119,20 @@ function formatCheckoutLinesComparison(cartLines, expectedQuote) {
   return true;
 }
 
+function pickPrimaryResolution(resolutions = []) {
+  if (!Array.isArray(resolutions) || resolutions.length === 0) return null;
+  const unresolvedStatuses = new Set(['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED']);
+  const sorted = [...resolutions].sort((a, b) => {
+    const aUnres = unresolvedStatuses.has(a?.status) ? 0 : 1;
+    const bUnres = unresolvedStatuses.has(b?.status) ? 0 : 1;
+    if (aUnres !== bUnres) return aUnres - bUnres;
+    const tA = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const tB = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return tB - tA;
+  });
+  return sorted[0] || null;
+}
+
 function formatOrderStatusDto(order, { includeItems = true } = {}) {
   const items = includeItems && Array.isArray(order.items)
     ? order.items.map(formatOrderItemDisplay)
@@ -127,7 +141,7 @@ function formatOrderStatusDto(order, { includeItems = true } = {}) {
   const resolutions = Array.isArray(order.paymentResolutions)
     ? order.paymentResolutions
     : [];
-  const primaryResolution = resolutions[0] || null;
+  const primaryResolution = pickPrimaryResolution(resolutions);
 
   let manualResolution = null;
   if (
@@ -135,9 +149,13 @@ function formatOrderStatusDto(order, { includeItems = true } = {}) {
     order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED ||
     primaryResolution
   ) {
+    const hasUnresolved =
+      order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED ||
+      ['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED'].includes(primaryResolution?.status);
     const extRefunded =
-      primaryResolution?.status === 'EXTERNALLY_REFUNDED' ||
-      order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED;
+      !hasUnresolved &&
+      (primaryResolution?.status === 'EXTERNALLY_REFUNDED' ||
+        order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
     const isPartiallyRefunded = primaryResolution?.status === 'PARTIALLY_REFUNDED';
     const requiredAmountPaise = primaryResolution?.amountPaise ?? priceStringToPaise(order.amount);
     const refundedAmountPaise = primaryResolution?.refundedAmountPaise ?? 0;

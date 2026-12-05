@@ -527,9 +527,31 @@ export function classifyCustomerOrderHistoryPresentation(order) {
   const { status, paymentState, paymentEnvironment, manualResolution } = order;
   const isTestMode = paymentEnvironment === 'TEST';
 
+  const isDispatched = status === 'SHIPPED' || status === 'DELIVERED';
+  const dispatchedStepIndex = status === 'SHIPPED' ? 2 : 3;
+
   if (paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
     const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
     const outstandingPaise = Number(manualResolution?.outstandingAmountPaise || 0);
+    const partialNotice =
+      manualResolution?.partiallyRefunded && refundedPaise > 0
+        ? `Partial external refund of ${formatPaiseToInr(refundedPaise)} verified. Remaining balance (${formatPaiseToInr(outstandingPaise)}) is pending manual resolution.`
+        : status === 'CANCELLED'
+          ? 'Order cancelled prior to dispatch. Captured payment is awaiting manual external refund (refund not yet completed).'
+          : 'Payment received; this order requires manual assistance. Please contact customer support for resolution.';
+
+    if (isDispatched) {
+      return {
+        badgeLabel: status === 'SHIPPED' ? 'Shipped' : 'Delivered',
+        badgeTone: manualResolution?.partiallyRefunded ? 'warning' : 'info',
+        showProgression: true,
+        activeStepIndex: dispatchedStepIndex,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice: partialNotice,
+      };
+    }
+
     if (manualResolution?.partiallyRefunded && refundedPaise > 0) {
       return {
         badgeLabel: 'Partial Refund Recorded',
@@ -538,7 +560,7 @@ export function classifyCustomerOrderHistoryPresentation(order) {
         activeStepIndex: -1,
         steps: CUSTOMER_FULFILLMENT_STEPS,
         isTestMode,
-        summaryNotice: `Partial external refund of ${formatPaiseToInr(refundedPaise)} verified. Remaining balance (${formatPaiseToInr(outstandingPaise)}) is pending manual resolution.`,
+        summaryNotice: partialNotice,
       };
     }
     if (status === 'CANCELLED') {
@@ -549,8 +571,7 @@ export function classifyCustomerOrderHistoryPresentation(order) {
         activeStepIndex: -1,
         steps: CUSTOMER_FULFILLMENT_STEPS,
         isTestMode,
-        summaryNotice:
-          'Order cancelled prior to dispatch. Captured payment is awaiting manual external refund (refund not yet completed).',
+        summaryNotice: partialNotice,
       };
     }
     return {
@@ -560,13 +581,24 @@ export function classifyCustomerOrderHistoryPresentation(order) {
       activeStepIndex: -1,
       steps: CUSTOMER_FULFILLMENT_STEPS,
       isTestMode,
-      summaryNotice:
-        'Payment received; this order requires manual assistance. Please contact customer support for resolution.',
+      summaryNotice: partialNotice,
     };
   }
 
   if (paymentState === 'EXTERNALLY_RESOLVED') {
     const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
+    const resolvedNotice = `External refund verified${refundedPaise > 0 ? ` (${formatPaiseToInr(refundedPaise)})` : ''}.`;
+    if (isDispatched) {
+      return {
+        badgeLabel: status === 'SHIPPED' ? 'Shipped — Refund Verified' : 'Delivered — Refund Verified',
+        badgeTone: 'neutral',
+        showProgression: true,
+        activeStepIndex: dispatchedStepIndex,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice: resolvedNotice,
+      };
+    }
     return {
       badgeLabel: status === 'CANCELLED' ? 'Cancelled — Refund Verified' : 'External Refund Verified',
       badgeTone: 'neutral',
@@ -574,7 +606,7 @@ export function classifyCustomerOrderHistoryPresentation(order) {
       activeStepIndex: -1,
       steps: CUSTOMER_FULFILLMENT_STEPS,
       isTestMode,
-      summaryNotice: `External refund verified${refundedPaise > 0 ? ` (${formatPaiseToInr(refundedPaise)})` : ''}.`,
+      summaryNotice: resolvedNotice,
     };
   }
 

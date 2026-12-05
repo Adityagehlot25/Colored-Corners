@@ -174,6 +174,20 @@ async function upsertPaymentAttemptInTransaction({
   return attempt;
 }
 
+async function countUnresolvedResolutionsInTransaction(orderId, transaction) {
+  return PaymentResolution.count({
+    where: {
+      orderId,
+      status: [
+        MANUAL_RESOLUTION_STATUSES.OPEN,
+        MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL,
+        MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
+      ],
+    },
+    transaction,
+  });
+}
+
 async function upsertPaymentResolutionInTransaction({
   order,
   attempt,
@@ -183,6 +197,7 @@ async function upsertPaymentResolutionInTransaction({
   currency = 'INR',
   reason,
   details = null,
+  dbNow = new Date(),
   transaction,
 }) {
   let resolution = await PaymentResolution.findOne({
@@ -192,18 +207,46 @@ async function upsertPaymentResolutionInTransaction({
   });
 
   if (!resolution) {
+    const requiredPaise = Math.max(1, Number(amountPaise) || priceStringToPaise(order.amount));
+    const existingRecords =
+      attempt?.refundRecords &&
+      typeof attempt.refundRecords === 'object' &&
+      !Array.isArray(attempt.refundRecords)
+        ? { ...attempt.refundRecords }
+        : {};
+    const mergedFromAttempt = mergeRefundRecords(existingRecords, { dbNow });
+    const alreadyRefundedPaise = Math.max(
+      Number(attempt?.amountRefundedPaise || 0),
+      mergedFromAttempt.processedSumPaise
+    );
+
+    let initialStatus = MANUAL_RESOLUTION_STATUSES.OPEN;
+    let resolvedAt = null;
+    if (alreadyRefundedPaise >= requiredPaise) {
+      initialStatus = MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED;
+      resolvedAt = dbNow;
+    } else if (alreadyRefundedPaise > 0) {
+      initialStatus = MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED;
+    } else if (mergedFromAttempt.hasPendingCreated) {
+      initialStatus = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+    }
+
     resolution = await PaymentResolution.create(
       {
         orderId: order.id,
         paymentAttemptId: attempt ? attempt.id : null,
         rzpOrderId: rzpOrderId || order.rzpOrderId || null,
         rzpPaymentId,
-        amountPaise: Math.max(1, Number(amountPaise) || priceStringToPaise(order.amount)),
+        amountPaise: requiredPaise,
         currency,
         environment: order.paymentEnvironment || PAYMENT_ENVIRONMENTS.TEST,
         reason,
         details: details ? String(details).slice(0, 500) : null,
-        status: MANUAL_RESOLUTION_STATUSES.OPEN,
+        status: initialStatus,
+        externalRefundId: mergedFromAttempt.latestProcessedRefundId || null,
+        refundedAmountPaise: alreadyRefundedPaise > 0 ? alreadyRefundedPaise : null,
+        refundRecords: mergedFromAttempt.records,
+        resolvedAt,
       },
       { transaction }
     );
@@ -423,12 +466,71 @@ async function recordAndFinalizeCapturedPayment({
       };
     }
 
-    // Deliberate cancellation (status === 'CANCELLED') must never be silently overwritten
-    if (order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED) {
-      const reason =
-        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
-          ? MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT
-          : MANUAL_RESOLUTION_REASONS.ORDER_ALREADY_CANCELLED;
+    // Handle already-cancelled orders or orders already in MANUAL_RESOLUTION_REQUIRED / EXTERNALLY_RESOLVED:
+    // Distinguish a replay of an already-resolved payment from a genuinely new captured payment,
+    // never deduct stock again, preserve verified refund progress, and never report complete resolution
+    // while an additional captured payment remains unresolved.
+    if (
+      order.status === 'CANCELLED' ||
+      order.paymentState === PAYMENT_STATES.CANCELLED ||
+      order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED ||
+      order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED
+    ) {
+      const existingForPayment = await PaymentResolution.findOne({
+        where: { rzpPaymentId },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      const isReplayOfResolvedPayment =
+        Boolean(existingForPayment) &&
+        (existingForPayment.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
+          existingForPayment.status === MANUAL_RESOLUTION_STATUSES.RESOLVED_MANUALLY);
+
+      if (isReplayOfResolvedPayment) {
+        const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
+        if (remainingOpen > 0) {
+          if (order.paymentState !== PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED) {
+            order.paymentState = PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
+            await order.save({ transaction });
+          }
+          return {
+            action: 'MANUAL_RESOLUTION',
+            reason: existingForPayment.reason,
+            message: 'Another captured payment on this order still requires manual resolution.',
+            order,
+            attempt,
+            resolution: existingForPayment,
+          };
+        }
+
+        return {
+          action: 'ALREADY_EXTERNALLY_RESOLVED',
+          order,
+          attempt,
+          resolution: existingForPayment,
+        };
+      }
+
+      const existingOrderResCount = await PaymentResolution.count({
+        where: { orderId: order.id },
+        transaction,
+      });
+
+      let reason;
+      if (order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED) {
+        reason =
+          existingOrderResCount > 0 || (order.rzpPaymentId && order.rzpPaymentId !== rzpPaymentId)
+            ? MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT
+            : MANUAL_RESOLUTION_REASONS.ORDER_ALREADY_CANCELLED;
+      } else if (order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED) {
+        reason = MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT;
+      } else {
+        reason =
+          existingOrderResCount > 0 && order.rzpPaymentId && order.rzpPaymentId !== rzpPaymentId
+            ? MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT
+            : MANUAL_RESOLUTION_REASONS.FINALIZATION_STOCK_UNAVAILABLE;
+      }
 
       const resolution = await upsertPaymentResolutionInTransaction({
         order,
@@ -438,52 +540,45 @@ async function recordAndFinalizeCapturedPayment({
         amountPaise: paymentAmountPaise,
         currency: paymentCurrency,
         reason,
-        details: `Captured payment ${rzpPaymentId} received for cancelled order ${order.id}.`,
+        details:
+          order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED
+            ? `Captured payment ${rzpPaymentId} received for cancelled order ${order.id}.`
+            : `Additional captured payment ${rzpPaymentId} recorded on resolved/disputed order ${order.id}.`,
+        dbNow,
         transaction,
       });
 
-      if (order.paymentState !== PAYMENT_STATES.EXTERNALLY_RESOLVED) {
-        order.paymentState = PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
+      const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
+      const nextPaymentState =
+        remainingOpen > 0
+          ? PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+          : PAYMENT_STATES.EXTERNALLY_RESOLVED;
+
+      if (order.paymentState !== nextPaymentState) {
+        order.paymentState = nextPaymentState;
+        order.reconcilePendingCheck = false;
         await order.save({ transaction });
+      }
+
+      if (remainingOpen === 0) {
+        return {
+          action: 'ALREADY_EXTERNALLY_RESOLVED',
+          order,
+          attempt,
+          resolution,
+        };
       }
 
       return {
         action: 'MANUAL_RESOLUTION',
-        reason,
-        message: 'Order was already cancelled; captured payment recorded for manual external resolution.',
-        order,
-        attempt,
-        resolution,
-      };
-    }
-
-    if (order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED) {
-      const resolution = await upsertPaymentResolutionInTransaction({
-        order,
-        attempt,
-        rzpPaymentId,
-        rzpOrderId,
-        amountPaise: paymentAmountPaise,
-        currency: paymentCurrency,
-        reason: MANUAL_RESOLUTION_REASONS.FINALIZATION_STOCK_UNAVAILABLE,
-        details: 'Captured payment recorded on order awaiting manual resolution.',
-        transaction,
-      });
-      return {
-        action: 'MANUAL_RESOLUTION',
         reason: resolution.reason,
-        message: 'Order requires manual payment resolution.',
+        message:
+          order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED
+            ? 'Order was already cancelled; captured payment recorded for manual external resolution.'
+            : 'Order requires manual payment resolution.',
         order,
         attempt,
         resolution,
-      };
-    }
-
-    if (order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED) {
-      return {
-        action: 'ALREADY_EXTERNALLY_RESOLVED',
-        order,
-        attempt,
       };
     }
 
@@ -626,7 +721,16 @@ async function recordAndFinalizeCapturedPayment({
         };
       }
 
-      if (order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED) {
+      if (
+        order.status === 'CANCELLED' ||
+        order.paymentState === PAYMENT_STATES.CANCELLED ||
+        order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED ||
+        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+      ) {
+        const reason =
+          order.status === 'CANCELLED' || order.paymentState === PAYMENT_STATES.CANCELLED
+            ? MANUAL_RESOLUTION_REASONS.ORDER_ALREADY_CANCELLED
+            : MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT;
         const resolution = await upsertPaymentResolutionInTransaction({
           order,
           attempt: txAResult.attempt,
@@ -634,15 +738,20 @@ async function recordAndFinalizeCapturedPayment({
           rzpOrderId,
           amountPaise: paymentAmountPaise,
           currency: paymentCurrency,
-          reason: MANUAL_RESOLUTION_REASONS.ORDER_ALREADY_CANCELLED,
-          details: 'Order cancelled concurrently before finalization.',
+          reason,
+          details: 'Order cancelled or resolved concurrently before finalization.',
+          dbNow,
           transaction,
         });
-        order.paymentState = PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
+        const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
+        order.paymentState =
+          remainingOpen > 0
+            ? PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+            : PAYMENT_STATES.EXTERNALLY_RESOLVED;
         await order.save({ transaction });
         return {
-          outcome: 'MANUAL_RESOLUTION',
-          manualResolutionRequired: true,
+          outcome: remainingOpen > 0 ? 'MANUAL_RESOLUTION' : 'ALREADY_EXTERNALLY_RESOLVED',
+          manualResolutionRequired: remainingOpen > 0,
           resolution,
           order,
         };
@@ -957,11 +1066,14 @@ async function recordExternalRefund({
       lock: transaction.LOCK.UPDATE,
     });
 
-    const resolution = await PaymentResolution.findOne({
+    let resolution = await PaymentResolution.findOne({
       where: { rzpPaymentId: normalizedPaymentId, orderId: order.id },
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
+
+    const isPrimaryPayment =
+      !order.rzpPaymentId || order.rzpPaymentId === normalizedPaymentId;
 
     const paymentReportedRefundedPaise =
       Number.isInteger(paymentEntity?.amount_refunded) && paymentEntity.amount_refunded >= 0
@@ -989,6 +1101,11 @@ async function recordExternalRefund({
       paymentReportedRefundedPaise
     );
 
+    const hasVerifiedRefundProgress =
+      verifiedCumulativePaise > 0 ||
+      isProcessed ||
+      paymentEntity?.status === 'refunded';
+
     if (attempt) {
       attempt.refundRecords = merged.records;
       attempt.amountRefundedPaise = verifiedCumulativePaise;
@@ -1002,6 +1119,37 @@ async function recordExternalRefund({
         attempt.refundStatus = attempt.refundStatus || 'pending';
       }
       await attempt.save({ transaction });
+    }
+
+    // Create a PaymentResolution record if an external refund hits an order payment that had
+    // no existing resolution row (e.g., external refund of an otherwise finalized primary payment).
+    if (!resolution && hasVerifiedRefundProgress) {
+      const targetAmountPaise = Math.max(
+        1,
+        Number(attempt?.amountPaise) ||
+          Number(paymentEntity?.amount) ||
+          priceStringToPaise(order.amount)
+      );
+      resolution = await PaymentResolution.create(
+        {
+          orderId: order.id,
+          paymentAttemptId: attempt ? attempt.id : null,
+          rzpOrderId: attempt?.rzpOrderId || paymentEntity?.order_id || order.rzpOrderId || null,
+          rzpPaymentId: normalizedPaymentId,
+          amountPaise: targetAmountPaise,
+          currency: attempt?.currency || order.currency || 'INR',
+          environment: order.paymentEnvironment || PAYMENT_ENVIRONMENTS.TEST,
+          reason: isPrimaryPayment
+            ? MANUAL_RESOLUTION_REASONS.PRIMARY_PAYMENT_REFUNDED
+            : MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT,
+          details: isPrimaryPayment
+            ? `External refund recorded for primary payment ${normalizedPaymentId} (fulfillment state preserved as ${order.status}).`
+            : `External refund recorded for duplicate payment ${normalizedPaymentId}.`,
+          status: MANUAL_RESOLUTION_STATUSES.OPEN,
+          refundRecords: merged.records,
+        },
+        { transaction }
+      );
     }
 
     if (resolution) {
@@ -1045,25 +1193,31 @@ async function recordExternalRefund({
       }
       await resolution.save({ transaction });
 
-      if (
-        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
-        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
-      ) {
-        const remainingOpen = await PaymentResolution.count({
-          where: {
-            orderId: order.id,
-            status: [
-              MANUAL_RESOLUTION_STATUSES.OPEN,
-              MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL,
-              MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
-            ],
-          },
-          transaction,
-        });
-        if (remainingOpen === 0) {
-          order.paymentState = PAYMENT_STATES.EXTERNALLY_RESOLVED;
+      const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
+
+      // Update order.paymentState based on whether this refund affects primary payment
+      // or closes an existing MANUAL_RESOLUTION_REQUIRED order. Refunds on duplicate secondary
+      // payments NEVER invalidate an otherwise FINALIZED primary payment!
+      if (isPrimaryPayment && hasVerifiedRefundProgress) {
+        if (
+          order.paymentState === null ||
+          order.paymentState === PAYMENT_STATES.FINALIZED ||
+          order.paymentState === PAYMENT_STATES.CAPTURED_PENDING_FINALIZATION ||
+          order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+        ) {
+          order.paymentState =
+            remainingOpen === 0
+              ? PAYMENT_STATES.EXTERNALLY_RESOLVED
+              : PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
           await order.save({ transaction });
         }
+      } else if (
+        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
+        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED &&
+        remainingOpen === 0
+      ) {
+        order.paymentState = PAYMENT_STATES.EXTERNALLY_RESOLVED;
+        await order.save({ transaction });
       }
     }
 

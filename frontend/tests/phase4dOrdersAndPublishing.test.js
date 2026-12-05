@@ -181,5 +181,38 @@ describe('Phase 4D Frontend Helpers: Publishing Validation, Inventory Labels & C
     });
     assert.equal(unrefundedCancel.badgeLabel, 'Cancelled — Refund Pending');
     assert.doesNotMatch(unrefundedCancel.summaryNotice, /Refund Verified/i);
+
+    // Post-dispatch refund preserves historical Shipped / Delivered progress alongside financial resolution notice
+    const shippedPartialRefund = classifyCustomerOrderHistoryPresentation({
+      status: 'SHIPPED',
+      paymentState: 'MANUAL_RESOLUTION_REQUIRED',
+      paymentEnvironment: 'TEST',
+      manualResolution: {
+        status: 'PARTIALLY_REFUNDED',
+        partiallyRefunded: true,
+        requiredAmountPaise: 50000,
+        refundedAmountPaise: 15000,
+        outstandingAmountPaise: 35000,
+      },
+    });
+    assert.equal(shippedPartialRefund.showProgression, true);
+    assert.equal(shippedPartialRefund.activeStepIndex, 2);
+    assert.equal(shippedPartialRefund.badgeLabel, 'Shipped');
+    assert.match(shippedPartialRefund.summaryNotice, /150/);
+
+    const deliveredFullRefund = classifyCustomerOrderHistoryPresentation({
+      status: 'DELIVERED',
+      paymentState: 'EXTERNALLY_RESOLVED',
+      paymentEnvironment: 'TEST',
+      manualResolution: {
+        status: 'EXTERNALLY_REFUNDED',
+        refundedAmountPaise: 50000,
+        outstandingAmountPaise: 0,
+      },
+    });
+    assert.equal(deliveredFullRefund.showProgression, true);
+    assert.equal(deliveredFullRefund.activeStepIndex, 3);
+    assert.match(deliveredFullRefund.badgeLabel, /Delivered/i);
+    assert.match(deliveredFullRefund.summaryNotice, /500/);
   });
 });

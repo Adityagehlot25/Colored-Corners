@@ -245,7 +245,11 @@ export default function SellerOrdersPage() {
 
   const newOrdersCount = orders.filter((o) => o.status === 'PAID').length;
   const closedOrders = allOrders.filter(
-    (o) => o.status === 'DELIVERED' || o.status === 'CANCELLED'
+    (o) =>
+      o.status === 'DELIVERED' ||
+      o.status === 'CANCELLED' ||
+      o.paymentState === 'MANUAL_RESOLUTION_REQUIRED' ||
+      o.paymentState === 'EXTERNALLY_RESOLVED'
   );
   const openResolutionsCount = resolutions.filter(
     (r) =>
@@ -291,6 +295,19 @@ export default function SellerOrdersPage() {
             >
               {order.status}
             </span>
+            {order.paymentState && (
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                  order.paymentState === 'FINALIZED'
+                    ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                    : order.paymentState === 'MANUAL_RESOLUTION_REQUIRED'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-white/10 text-gray-300 border-[#444]'
+                }`}
+              >
+                Payment: {order.paymentState}
+              </span>
+            )}
             {order.paymentEnvironment === 'TEST' && (
               <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
                 Test Mode
@@ -417,6 +434,15 @@ export default function SellerOrdersPage() {
             </button>
           )}
 
+          {order.status === 'CANCELLED' &&
+            !order.inventoryRestoredAt &&
+            !order.canRestoreInventory &&
+            order.inventoryRestorationBlockedReason && (
+              <div className="p-2.5 rounded-lg bg-white/[0.03] border border-[#333] text-[11px] text-gray-400">
+                {order.inventoryRestorationBlockedReason}
+              </div>
+            )}
+
           {(order.carrier || order.trackingId) && (
             <div className="text-xs text-gray-400 mt-1 space-y-0.5 break-all">
               {order.carrier && (
@@ -488,7 +514,7 @@ export default function SellerOrdersPage() {
               : 'bg-[#111] text-gray-300 border-[#333] hover:bg-[#1a1a1a]'
           }`}
         >
-          Delivered &amp; Cancelled ({closedOrders.length})
+          Delivered, Cancelled &amp; On Hold ({closedOrders.length})
         </button>
         <button
           type="button"
@@ -544,7 +570,9 @@ export default function SellerOrdersPage() {
             </div>
           ) : (
             <div className="flex flex-col gap-5">
-              {closedOrders.map((order) => renderOrderCard(order, { showActions: false }))}
+              {closedOrders.map((order) =>
+                renderOrderCard(order, { showActions: Boolean(order.canCancel) })
+              )}
             </div>
           )}
         </>
