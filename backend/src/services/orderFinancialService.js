@@ -1,6 +1,6 @@
 const { INVENTORY_MODES, MAX_PG_INT, MAX_DECIMAL_PAISE } = require('../constants/productConstants');
 const { getFixedShippingConfig } = require('../constants/commerceConstants');
-const { validatePrice } = require('../validators/productValidator');
+const { validatePrice, priceStringToPaise } = require('../validators/productValidator');
 const { AppError } = require('../utils/appError');
 
 function paiseToDecimalString(paise) {
@@ -102,6 +102,10 @@ function formatOrderItemDisplay(orderItem) {
   );
 
   const productFallback = orderItem.product || null;
+  const priceStr = String(orderItem.priceAtPurchase ?? '0.00');
+  const unitPricePaise = /^\d{1,8}(?:\.\d{1,2})?$/.test(priceStr) ? priceStringToPaise(priceStr) : 0;
+  const qty = Number.isInteger(Number(orderItem.quantity)) ? Math.max(0, Number(orderItem.quantity)) : 0;
+  const lineSubtotalPaise = unitPricePaise * qty;
 
   return {
     id: orderItem.id,
@@ -109,7 +113,11 @@ function formatOrderItemDisplay(orderItem) {
     productId: orderItem.productId,
     variantId: orderItem.variantId ?? null,
     quantity: orderItem.quantity,
-    priceAtPurchase: String(orderItem.priceAtPurchase),
+    priceAtPurchase: priceStr,
+    unitPricePaise,
+    lineSubtotalPaise,
+    lineSubtotal:
+      lineSubtotalPaise <= MAX_DECIMAL_PAISE ? paiseToDecimalString(lineSubtotalPaise) : null,
     hasPurchaseSnapshot,
     name: hasPurchaseSnapshot
       ? orderItem.productNameAtPurchase

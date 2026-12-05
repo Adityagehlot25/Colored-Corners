@@ -84,7 +84,14 @@ describe('Phase 4A Real PostgreSQL Concurrency & Deadlock Tests', () => {
         stock: 1,
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Concurrency stock race test item.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/race.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     const orderA = await createPendingOrder(customerA.user.id, [
@@ -131,7 +138,14 @@ describe('Phase 4A Real PostgreSQL Concurrency & Deadlock Tests', () => {
         stock: 5,
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Concurrency stock race test item.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/race.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     const orders = await Promise.all(
@@ -180,7 +194,14 @@ describe('Phase 4A Real PostgreSQL Concurrency & Deadlock Tests', () => {
         stock: 5,
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Concurrency stock race test item.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/race.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     const order = await createPendingOrder(customerA.user.id, [
@@ -241,7 +262,14 @@ describe('Phase 4A Real PostgreSQL Concurrency & Deadlock Tests', () => {
         ],
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Concurrency stock race test item.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/race.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const vTarget = product.variants.find((v) => v.attributes.color === 'Target');
 
     // Clean order with NO pre-existing OrderItem referencing vTarget so delete CAN win if it acquires lock first
@@ -321,7 +349,14 @@ describe('Phase 4A Real PostgreSQL Concurrency & Deadlock Tests', () => {
         stock: 6,
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Concurrency stock race test item.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/race.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     // Part A: Concurrent consume vs consume

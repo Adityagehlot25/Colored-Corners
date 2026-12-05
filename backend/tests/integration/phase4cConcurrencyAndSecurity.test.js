@@ -251,23 +251,26 @@ describe('Phase 4C Integration: Concurrency Races, Last-Unit Protection & Author
     });
     assert.equal(verRes.status, 200);
 
-    // 4. Seller B (unrelated seller) is blocked from mutating Seller A's order; Seller A can fulfill PAID -> PROCESSING
-    const crossSeller = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
+    // 4. Centralized internal fulfillment: approved internal Seller B can fulfill studio orders; invalid skips stay blocked
+    const skipShipBlocked = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
+      token: sellerB.token,
+      body: { status: 'SHIPPED' },
+    });
+    assert.equal(skipShipBlocked.status, 400);
+
+    const procByTeamSeller = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
       token: sellerB.token,
       body: { status: 'PROCESSING' },
     });
-    assert.equal(crossSeller.status, 403);
+    assert.equal(procByTeamSeller.status, 200);
 
-    const cancelPaidBlocked = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
+    // Pre-dispatch cancellation from PROCESSING via status transition or /cancel is permitted and opens resolution
+    const cancelPreDispatch = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
       token: sellerA.token,
-      body: { status: 'CANCELLED' },
+      body: { status: 'CANCELLED', reason: 'Customer changed shipping request' },
     });
-    assert.equal(cancelPaidBlocked.status, 409);
-
-    const procOk = await jsonRequest(srv.baseUrl, 'PUT', `/orders/${orderId}/status`, {
-      token: sellerA.token,
-      body: { status: 'PROCESSING' },
-    });
-    assert.equal(procOk.status, 200);
+    assert.equal(cancelPreDispatch.status, 200);
+    assert.equal(cancelPreDispatch.data.status, 'CANCELLED');
+    assert.equal(cancelPreDispatch.data.paymentState, 'MANUAL_RESOLUTION_REQUIRED');
   });
 });

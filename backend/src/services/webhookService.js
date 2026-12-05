@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { Op } = require('sequelize');
 const {
   sequelize,
   Order,
@@ -9,6 +10,7 @@ const {
   WEBHOOK_EVENT_STATUSES,
   PAYMENT_ATTEMPT_SOURCES,
   PAYMENT_ENVIRONMENTS,
+  PAYMENT_STATES,
 } = require('../constants/commerceConstants');
 const { isPlainObject } = require('../validators/productValidator');
 const { AppError } = require('../utils/appError');
@@ -83,7 +85,7 @@ function extractSanitizedWebhookDetails(parsedPayload) {
   };
 }
 
-async function resolveOrderForWebhook({ rzpOrderId, rzpPaymentId }) {
+async function resolveOrderForWebhook({ rzpOrderId, rzpPaymentId, orderEntity = null }) {
   if (rzpOrderId) {
     const byOrderId = await Order.findOne({ where: { rzpOrderId } });
     if (byOrderId) return byOrderId;
@@ -95,6 +97,40 @@ async function resolveOrderForWebhook({ rzpOrderId, rzpPaymentId }) {
     });
     if (attempt) {
       return Order.findByPk(attempt.orderId);
+    }
+  }
+  if (orderEntity?.receipt) {
+    const byReceipt = await Order.findOne({
+      where: { providerReceipt: String(orderEntity.receipt).trim() },
+    });
+    if (byReceipt) return byReceipt;
+  }
+  if (rzpOrderId) {
+    const hasUnlinkedCandidates = await Order.count({
+      where: {
+        rzpOrderId: null,
+        providerReceipt: { [Op.ne]: null },
+        paymentState: {
+          [Op.in]: [
+            PAYMENT_STATES.INITIATED,
+            PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN,
+            PAYMENT_STATES.EXPIRED,
+          ],
+        },
+      },
+    });
+    if (hasUnlinkedCandidates > 0) {
+      try {
+        const fetchedOrder = await paymentService.fetchRzpOrder(rzpOrderId);
+        if (fetchedOrder?.receipt) {
+          const matched = await Order.findOne({
+            where: { providerReceipt: String(fetchedOrder.receipt).trim() },
+          });
+          if (matched) return matched;
+        }
+      } catch {
+        // Ignore provider lookup errors during fallback resolution
+      }
     }
   }
   return null;
@@ -124,7 +160,7 @@ async function executeWebhookBusinessLogic(details, parsedPayload) {
     return { status: WEBHOOK_EVENT_STATUSES.IGNORED, note: `Unsupported event type: ${eventType}` };
   }
 
-  const order = await resolveOrderForWebhook({ rzpOrderId, rzpPaymentId });
+  const order = await resolveOrderForWebhook({ rzpOrderId, rzpPaymentId, orderEntity });
   if (!order) {
     return { status: WEBHOOK_EVENT_STATUSES.IGNORED, note: 'No matching local checkout order.' };
   }

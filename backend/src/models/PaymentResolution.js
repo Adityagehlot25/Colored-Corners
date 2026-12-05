@@ -91,6 +91,11 @@ const PaymentResolution = sequelize.define(
       allowNull: true,
       defaultValue: null,
     },
+    refundRecords: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: {},
+    },
     verifiedVia: {
       type: DataTypes.STRING(32),
       allowNull: true,

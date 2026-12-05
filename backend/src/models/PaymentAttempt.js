@@ -109,6 +109,11 @@ const PaymentAttempt = sequelize.define(
       allowNull: true,
       defaultValue: null,
     },
+    refundRecords: {
+      type: DataTypes.JSONB,
+      allowNull: false,
+      defaultValue: {},
+    },
     errorCode: {
       type: DataTypes.STRING(128),
       allowNull: true,

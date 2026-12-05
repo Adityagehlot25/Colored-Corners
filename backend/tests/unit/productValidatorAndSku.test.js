@@ -219,10 +219,74 @@ describe('Unit Tests: Categories, Money, Stock, Attributes, SKUs & Allowlists', 
   });
 
   it('enforces centralized publishing eligibility per compatibility mode', () => {
-    const variantDraft = { inventoryMode: INVENTORY_MODES.VARIANT, status: 'DRAFT', pStock: 10, isPre: false };
+    const variantDraft = {
+      inventoryMode: INVENTORY_MODES.VARIANT,
+      imageMode: 'LEGACY',
+      status: 'DRAFT',
+      name: 'Cotton Cushion Cover',
+      category: 'Beddings',
+      desc: 'Hand-loomed cotton cushion cover.',
+      imgs: ['https://cdn.example.com/cushion.jpg'],
+      variants: [{ sku: 'BD-TEST-1', price: '499.00', stock: 10, isActive: true }],
+      pStock: 10,
+      isPre: false,
+    };
+
     assert.equal(validatePublishEligibility(variantDraft, { status: 'DRAFT' }).ok, true);
-    assert.equal(validatePublishEligibility(variantDraft, { status: 'ACTIVE' }).ok, false);
-    assert.equal(validatePublishEligibility(variantDraft, { status: 'OUT_OF_STOCK' }).ok, false);
+    // Blocked when VARIANT_STOREFRONT_ENABLED rollout flag is off
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'ACTIVE',
+        explicitStatus: 'ACTIVE',
+        variantStorefrontEnabled: false,
+      }).status,
+      409
+    );
+    // Allowed when rollout flag is enabled and all requirements hold
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'ACTIVE',
+        explicitStatus: 'ACTIVE',
+        variantStorefrontEnabled: true,
+      }).ok,
+      true
+    );
+    // Blocked if description missing, no photo, or zero positive available stock
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'ACTIVE',
+        explicitStatus: 'ACTIVE',
+        variantStorefrontEnabled: true,
+        desc: '   ',
+      }).ok,
+      false
+    );
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'ACTIVE',
+        explicitStatus: 'ACTIVE',
+        variantStorefrontEnabled: true,
+        imgs: [],
+      }).ok,
+      false
+    );
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'ACTIVE',
+        explicitStatus: 'ACTIVE',
+        variantStorefrontEnabled: true,
+        variants: [{ id: 'v1', sku: 'CC-TEST-1', price: '499.00', stock: 2, isActive: true }],
+        heldQtyByVariantId: new Map([['v1', 2]]),
+      }).ok,
+      false
+    );
+    assert.equal(
+      validatePublishEligibility(variantDraft, {
+        status: 'OUT_OF_STOCK',
+        variantStorefrontEnabled: true,
+      }).ok,
+      false
+    );
 
     const legacyZero = { inventoryMode: INVENTORY_MODES.LEGACY, status: 'DRAFT', pStock: 0, isPre: false };
     assert.equal(validatePublishEligibility(legacyZero, { status: 'ACTIVE' }).ok, false);

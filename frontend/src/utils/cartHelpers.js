@@ -443,3 +443,203 @@ export function createLineMutationCoordinator() {
 
   return { enqueue, resetAll };
 }
+
+export const CUSTOMER_FULFILLMENT_STEPS = Object.freeze([
+  'Order confirmed',
+  'Preparing your order',
+  'Shipped',
+  'Delivered',
+]);
+
+export function formatOrderItemDisplayFrontend(item) {
+  const display = item?.display && typeof item.display === 'object' ? item.display : null;
+  const product = item?.product && typeof item.product === 'object' ? item.product : null;
+
+  const quantity = Math.max(0, Number(display?.quantity ?? item?.quantity ?? 0));
+  const priceStr = String(display?.priceAtPurchase ?? item?.priceAtPurchase ?? '0.00');
+  const unitPricePaise = Number.isInteger(display?.unitPricePaise)
+    ? display.unitPricePaise
+    : priceToPaise(priceStr);
+  const lineSubtotalPaise = Number.isInteger(display?.lineSubtotalPaise)
+    ? display.lineSubtotalPaise
+    : unitPricePaise * quantity;
+
+  const hasPurchaseSnapshot = Boolean(display?.hasPurchaseSnapshot ?? item?.productNameAtPurchase);
+  const attrs =
+    display?.attributes && typeof display.attributes === 'object' && !Array.isArray(display.attributes)
+      ? display.attributes
+      : hasPurchaseSnapshot &&
+          item?.variantAttributesAtPurchase &&
+          typeof item.variantAttributesAtPurchase === 'object'
+        ? item.variantAttributesAtPurchase
+        : null;
+
+  const variantParts = [];
+  if (attrs?.color) variantParts.push(`Colour: ${attrs.color}`);
+  if (attrs?.size) variantParts.push(`Size: ${attrs.size}`);
+
+  const sku = display
+    ? display.sku
+    : hasPurchaseSnapshot
+      ? item?.variantSkuAtPurchase || null
+      : item?.variantId === null || item?.variantId === undefined
+        ? product?.sku || null
+        : null;
+
+  const imageUrl = display
+    ? display.imageUrl
+    : hasPurchaseSnapshot
+      ? item?.productImageUrlAtPurchase || null
+      : Array.isArray(product?.imgs) && product.imgs.length > 0
+        ? product.imgs[0]
+        : null;
+
+  return {
+    id: item?.id || display?.id,
+    name: display?.name || item?.productNameAtPurchase || product?.name || 'Product unavailable',
+    category: display?.category || item?.categoryAtPurchase || product?.category || null,
+    sku: sku || null,
+    attributes: attrs,
+    variantLabel: variantParts.join(' · '),
+    quantity,
+    unitPricePaise,
+    unitPriceFormatted: formatPaiseToInr(unitPricePaise),
+    lineSubtotalPaise,
+    lineSubtotalFormatted: formatPaiseToInr(lineSubtotalPaise),
+    imageUrl: imageUrl || null,
+    hasPurchaseSnapshot,
+  };
+}
+
+export function classifyCustomerOrderHistoryPresentation(order) {
+  if (!order || typeof order !== 'object') {
+    return {
+      badgeLabel: 'Order',
+      badgeTone: 'neutral',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode: false,
+      summaryNotice: null,
+    };
+  }
+
+  const { status, paymentState, paymentEnvironment, manualResolution } = order;
+  const isTestMode = paymentEnvironment === 'TEST';
+
+  if (paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
+    const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
+    const outstandingPaise = Number(manualResolution?.outstandingAmountPaise || 0);
+    if (manualResolution?.partiallyRefunded && refundedPaise > 0) {
+      return {
+        badgeLabel: 'Partial Refund Recorded',
+        badgeTone: 'warning',
+        showProgression: false,
+        activeStepIndex: -1,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice: `Partial external refund of ${formatPaiseToInr(refundedPaise)} verified. Remaining balance (${formatPaiseToInr(outstandingPaise)}) is pending manual resolution.`,
+      };
+    }
+    if (status === 'CANCELLED') {
+      return {
+        badgeLabel: 'Cancelled — Refund Pending',
+        badgeTone: 'warning',
+        showProgression: false,
+        activeStepIndex: -1,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice:
+          'Order cancelled prior to dispatch. Captured payment is awaiting manual external refund (refund not yet completed).',
+      };
+    }
+    return {
+      badgeLabel: 'Manual Assistance Required',
+      badgeTone: 'warning',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode,
+      summaryNotice:
+        'Payment received; this order requires manual assistance. Please contact customer support for resolution.',
+    };
+  }
+
+  if (paymentState === 'EXTERNALLY_RESOLVED') {
+    const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
+    return {
+      badgeLabel: status === 'CANCELLED' ? 'Cancelled — Refund Verified' : 'External Refund Verified',
+      badgeTone: 'neutral',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode,
+      summaryNotice: `External refund verified${refundedPaise > 0 ? ` (${formatPaiseToInr(refundedPaise)})` : ''}.`,
+    };
+  }
+
+  if (paymentState === 'EXPIRED') {
+    return {
+      badgeLabel: 'Checkout Expired',
+      badgeTone: 'neutral',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode,
+      summaryNotice: 'Checkout reservation expired before payment was completed.',
+    };
+  }
+
+  if (status === 'CANCELLED' || paymentState === 'CANCELLED') {
+    return {
+      badgeLabel: 'Cancelled',
+      badgeTone: 'danger',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode,
+      summaryNotice: 'This order was cancelled.',
+    };
+  }
+
+  if (status === 'PENDING') {
+    if (paymentState === 'AUTHORIZED' || paymentState === 'CAPTURED_PENDING_FINALIZATION') {
+      return {
+        badgeLabel: 'Payment Verification Pending',
+        badgeTone: 'warning',
+        showProgression: false,
+        activeStepIndex: -1,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice: 'Payment is awaiting final gateway confirmation and is not yet confirmed.',
+      };
+    }
+    return {
+      badgeLabel: 'Awaiting Payment',
+      badgeTone: 'neutral',
+      showProgression: false,
+      activeStepIndex: -1,
+      steps: CUSTOMER_FULFILLMENT_STEPS,
+      isTestMode,
+      summaryNotice: 'Payment has not been completed for this order.',
+    };
+  }
+
+  const stepByStatus = {
+    PAID: { index: 0, label: 'Order confirmed', tone: 'success' },
+    PROCESSING: { index: 1, label: 'Preparing your order', tone: 'warning' },
+    SHIPPED: { index: 2, label: 'Shipped', tone: 'info' },
+    DELIVERED: { index: 3, label: 'Delivered', tone: 'success' },
+  };
+  const matched = stepByStatus[status] || { index: 0, label: status, tone: 'neutral' };
+
+  return {
+    badgeLabel: matched.label,
+    badgeTone: matched.tone,
+    showProgression: true,
+    activeStepIndex: matched.index,
+    steps: CUSTOMER_FULFILLMENT_STEPS,
+    isTestMode,
+    summaryNotice: null,
+  };
+}

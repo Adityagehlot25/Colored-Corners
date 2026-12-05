@@ -244,12 +244,13 @@ describe('Phase 3A Seller Workspace & Order Management Regression Tests', () => 
     assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: unapprovedSeller.token })).status, 403);
     assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: suspendedSeller.token })).status, 403);
 
-    // Seller A receives only Order A; Admin receives both
+    // Centralized internal fulfillment: both approved Seller A and Admin receive all studio orders (Order A & Order B)
     const sellerOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: sellerA.token });
     assert.equal(sellerOrdersRes.status, 200);
-    assert.equal(sellerOrdersRes.data.length, 1);
-    assert.equal(sellerOrdersRes.data[0].id, orderA.id);
-    assert.equal(sellerOrdersRes.data[0].items[0].product.sku, 'ORD-TW-01');
+    assert.equal(sellerOrdersRes.data.length, 2);
+    const sellerOrderA = sellerOrdersRes.data.find((o) => o.id === orderA.id);
+    assert.ok(sellerOrderA);
+    assert.equal(sellerOrderA.items[0].product.sku, 'ORD-TW-01');
 
     const adminOrdersRes = await jsonRequest(srv.baseUrl, 'GET', '/orders/seller', { token: admin.token });
     assert.equal(adminOrdersRes.status, 200);

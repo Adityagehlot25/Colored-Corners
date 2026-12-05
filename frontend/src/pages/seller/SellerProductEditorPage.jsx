@@ -28,6 +28,7 @@ import ProductVariantsSection from '../../components/seller/ProductVariantsSecti
 import ProductAdditionalDetailsSection from '../../components/seller/ProductAdditionalDetailsSection';
 import ProductCardPreview from '../../components/seller/ProductCardPreview';
 import UnsavedChangesDialog from '../../components/seller/UnsavedChangesDialog';
+import { ProductStatusBadge } from '../../components/seller/StatusBadge';
 
 function createBlankEditorState() {
   return {
@@ -91,6 +92,7 @@ function SellerProductEditorInner({ id }) {
   });
   const [saveError, setSaveError] = useState({ kind: '', message: '' });
   const [isSaving, setIsSaving] = useState(false);
+  const [savingIntent, setSavingIntent] = useState('save');
   const [uncertainOutcome, setUncertainOutcome] = useState(false);
   const [reconcileState, setReconcileState] = useState({
     status: 'idle',
@@ -466,14 +468,14 @@ function SellerProductEditorInner({ id }) {
     return '';
   }, [formState.galleryItems, formState.legacyGalleryAction, formState.legacyUrls]);
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const executeSave = async ({ targetStatus = null, intent = 'save' } = {}) => {
     if (submitLockRef.current || isSaving || uncertainOutcome || isCleaningUpLeave) return;
 
     const validation = validateEditorForm({
       isEditMode,
       initialProduct,
       state: formState,
+      intent,
     });
     setValidationResult(validation);
 
@@ -496,6 +498,7 @@ function SellerProductEditorInner({ id }) {
     const saveEpoch = getAuthEpoch ? getAuthEpoch() : null;
     submitLockRef.current = true;
     setIsSaving(true);
+    setSavingIntent(intent);
     setSaveError({ kind: '', message: '' });
     setShowConflictReloadConfirm(false);
 
@@ -505,7 +508,7 @@ function SellerProductEditorInner({ id }) {
         savedProduct = await updateProductById({
           token,
           productId: id,
-          payload: buildUpdateProductPayload({ initialProduct, state: formState }),
+          payload: buildUpdateProductPayload({ initialProduct, state: formState, targetStatus }),
         });
       } else {
         const createPayload = buildCreateProductPayload(formState);
@@ -530,9 +533,22 @@ function SellerProductEditorInner({ id }) {
       pendingCreationSnapshotRef.current = null;
       upsertInventoryProduct?.(savedProduct, { expectedEpoch: saveEpoch, expectedToken: token });
       refreshInventory?.({ expectedEpoch: saveEpoch, expectedToken: token });
-      allowImmediateLeaveRef.current = true;
-      toast.success(isEditMode ? 'Draft product updated!' : 'Draft product created!');
-      navigate('/seller/products');
+
+      if (isEditMode && (intent === 'publish' || intent === 'unpublish')) {
+        setInitialProduct(savedProduct);
+        setFormState(hydrateEditorStateFromProduct(savedProduct));
+        setHasEdits(false);
+        setValidationResult({ fieldErrors: {}, variantErrors: {}, summaryErrors: [] });
+        toast.success(
+          intent === 'publish'
+            ? 'Product published to the storefront!'
+            : 'Product moved back to Draft.'
+        );
+      } else {
+        allowImmediateLeaveRef.current = true;
+        toast.success(isEditMode ? 'Product updated!' : 'Draft product created!');
+        navigate('/seller/products');
+      }
     } catch (err) {
       if (
         !isMountedRef.current ||
@@ -567,8 +583,14 @@ function SellerProductEditorInner({ id }) {
       if (isMountedRef.current && saveGen === saveGenRef.current) {
         submitLockRef.current = false;
         setIsSaving(false);
+        setSavingIntent('save');
       }
     }
+  };
+
+  const handleSave = (e) => {
+    e.preventDefault();
+    void executeSave({ intent: 'save' });
   };
 
   if (loadStatus === 'loading') {
@@ -651,14 +673,12 @@ function SellerProductEditorInner({ id }) {
             </h1>
             <p className="font-inter text-sm text-[#5C5140] mt-1">
               {isEditMode
-                ? `Editing private draft (${initialProduct?.sku || 'Product'}).`
+                ? `Editing ${initialProduct?.status === 'DRAFT' ? 'private draft' : 'published listing'} (${initialProduct?.sku || 'Product'}).`
                 : 'Create a new draft product with cloud photography and variant pricing.'}
             </p>
           </div>
 
-          <span className="px-3 py-1 rounded-full bg-[#F4ECE0] border border-[#DBD0BC] font-inter text-xs font-medium text-[#5C5140]">
-            Private Draft · Not Publicly Listed
-          </span>
+          <ProductStatusBadge status={isEditMode ? initialProduct?.status || 'DRAFT' : 'DRAFT'} />
         </div>
       </div>
 
@@ -773,13 +793,27 @@ function SellerProductEditorInner({ id }) {
             aria-labelledby="section-status-save-title"
             className="rounded-2xl border border-[#E8E1D3] bg-white p-5 space-y-4 shadow-2xs"
           >
-            <div className="border-b border-[#E8E1D3] pb-3">
-              <h2 id="section-status-save-title" className="font-instrument text-2xl text-[#3A332B]">
-                5. Status & Save
-              </h2>
-              <p className="font-inter text-xs text-[#5C5140]/85 mt-1 leading-relaxed">
-                Variant-managed products remain private <strong>Drafts</strong> until customer variant purchasing opens in Phase 4.
+            <div className="border-b border-[#E8E1D3] pb-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="section-status-save-title" className="font-instrument text-2xl text-[#3A332B]">
+                  5. Status & Save
+                </h2>
+                <ProductStatusBadge status={isEditMode ? initialProduct?.status || 'DRAFT' : 'DRAFT'} />
+              </div>
+              <p className="font-inter text-xs text-[#5C5140]/85 leading-relaxed">
+                {!isEditMode
+                  ? 'New products are always saved as private Drafts first. Once complete (description, saved photo, and available stock), you can publish from Edit.'
+                  : initialProduct?.status === 'DRAFT'
+                    ? 'Drafts are private. Publishing requires a description, at least 1 saved photograph, and at least 1 enabled variant with available stock.'
+                    : 'Published listings automatically move to Out of Stock when enabled physical stock reaches 0, and return to Active when restocked.'}
               </p>
+              {isEditMode && Number(initialProduct?.reservedStock || 0) > 0 && (
+                <p className="font-inter text-[11px] text-[#7D4E1D] bg-[#FAF4E8] border border-[#E8E1D3] rounded-lg px-2.5 py-1.5">
+                  Physical stock: <strong>{initialProduct?.physicalStock ?? initialProduct?.pStock ?? 0}</strong> · Active checkout holds:{' '}
+                  <strong>{initialProduct?.reservedStock}</strong> · Available:{' '}
+                  <strong>{initialProduct?.availableStock ?? 0}</strong>
+                </p>
+              )}
             </div>
 
             {saveError.message && (
@@ -964,7 +998,7 @@ function SellerProductEditorInner({ id }) {
                 disabled={isSaving || hasActiveUploads || uncertainOutcome || isCleaningUpLeave}
                 className="w-full px-4 py-3 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-semibold hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               >
-                {isSaving
+                {isSaving && savingIntent === 'save'
                   ? isEditMode
                     ? 'Saving Changes...'
                     : 'Saving Draft...'
@@ -973,9 +1007,36 @@ function SellerProductEditorInner({ id }) {
                     : hasActiveUploads
                       ? 'Waiting for Uploads...'
                       : isEditMode
-                        ? 'Save Changes'
+                        ? initialProduct?.status === 'DRAFT'
+                          ? 'Save Draft Changes'
+                          : 'Save Changes'
                         : 'Save Draft'}
               </button>
+
+              {isEditMode && initialProduct?.status === 'DRAFT' && (
+                <button
+                  type="button"
+                  onClick={() => executeSave({ targetStatus: 'ACTIVE', intent: 'publish' })}
+                  disabled={isSaving || hasActiveUploads || uncertainOutcome || isCleaningUpLeave}
+                  className="w-full px-4 py-2.5 rounded-[10px] border border-[#C2D4B8] bg-[#E8EFE3] text-[#2F5233] font-inter text-sm font-semibold hover:bg-[#DAE6D3] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  {isSaving && savingIntent === 'publish' ? 'Publishing...' : 'Publish Listing'}
+                </button>
+              )}
+
+              {isEditMode &&
+                (initialProduct?.status === 'ACTIVE' || initialProduct?.status === 'OUT_OF_STOCK') && (
+                  <button
+                    type="button"
+                    onClick={() => executeSave({ targetStatus: 'DRAFT', intent: 'unpublish' })}
+                    disabled={isSaving || hasActiveUploads || uncertainOutcome || isCleaningUpLeave}
+                    className="w-full px-4 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-[#FAF4E8] text-[#5C5140] font-inter text-sm font-medium hover:bg-[#EFE6D6] hover:text-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {isSaving && savingIntent === 'unpublish'
+                      ? 'Unpublishing...'
+                      : 'Unpublish to Draft'}
+                  </button>
+                )}
 
               <button
                 type="button"

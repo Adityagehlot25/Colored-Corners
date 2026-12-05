@@ -776,9 +776,10 @@ async function recordAuthorizedPayment({
     });
 
     if (
-      order.paymentState === PAYMENT_STATES.INITIATED ||
-      order.paymentState === PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN ||
-      order.paymentState === PAYMENT_STATES.AWAITING_PAYMENT
+      order.status !== 'CANCELLED' &&
+      (order.paymentState === PAYMENT_STATES.INITIATED ||
+        order.paymentState === PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN ||
+        order.paymentState === PAYMENT_STATES.AWAITING_PAYMENT)
     ) {
       if (!order.rzpOrderId && paymentEntity.order_id) {
         order.rzpOrderId = paymentEntity.order_id;
@@ -824,6 +825,67 @@ async function recordFailedPayment({
   });
 }
 
+function mergeRefundRecords(
+  existingRecords,
+  { refundEntity = null, isProcessed = false, isFailed = false, dbNow }
+) {
+  const base =
+    existingRecords && typeof existingRecords === 'object' && !Array.isArray(existingRecords)
+      ? { ...existingRecords }
+      : {};
+
+  if (refundEntity && refundEntity.id) {
+    const rid = String(refundEntity.id).trim();
+    if (rid) {
+      const prev = base[rid] && typeof base[rid] === 'object' ? base[rid] : null;
+      const parsedAmount =
+        Number.isInteger(refundEntity.amount) && refundEntity.amount >= 0
+          ? refundEntity.amount
+          : Number.isInteger(prev?.amountPaise)
+            ? prev.amountPaise
+            : null;
+
+      let nextStatus = prev?.status || 'created';
+      if (isProcessed || refundEntity.status === 'processed') {
+        nextStatus = 'processed';
+      } else if (isFailed || refundEntity.status === 'failed') {
+        if (prev?.status !== 'processed') {
+          nextStatus = 'failed';
+        }
+      } else if (prev?.status !== 'processed' && prev?.status !== 'failed') {
+        nextStatus = 'created';
+      }
+
+      base[rid] = {
+        id: rid,
+        amountPaise: parsedAmount,
+        status: nextStatus,
+        recordedAt: prev?.recordedAt || dbNow.toISOString(),
+        updatedAt: dbNow.toISOString(),
+      };
+    }
+  }
+
+  let processedSumPaise = 0;
+  let hasPendingCreated = false;
+  let latestProcessedRefundId = null;
+  for (const rec of Object.values(base)) {
+    if (rec && rec.status === 'processed' && Number.isInteger(rec.amountPaise) && rec.amountPaise > 0) {
+      processedSumPaise += rec.amountPaise;
+      latestProcessedRefundId = rec.id;
+    } else if (rec && rec.status === 'created') {
+      hasPendingCreated = true;
+    }
+  }
+
+  return {
+    records: base,
+    processedSumPaise,
+    hasPendingCreated,
+    latestProcessedRefundId,
+  };
+}
+
 async function recordExternalRefund({
   paymentEntity = null,
   refundEntity = null,
@@ -839,94 +901,161 @@ async function recordExternalRefund({
     return { recorded: false, reason: 'MISSING_PAYMENT_ID' };
   }
 
+  const normalizedPaymentId = String(targetPaymentId).trim();
+
   return sequelize.transaction(async (transaction) => {
     const dbNow = now instanceof Date ? now : await getDatabaseNow(transaction);
-    const attempt = await PaymentAttempt.findOne({
-      where: { rzpPaymentId: String(targetPaymentId) },
+
+    // Discover orderId WITHOUT locking PaymentAttempt/PaymentResolution first so lock acquisition
+    // strictly obeys the global Order -> PaymentAttempt -> PaymentResolution DAG hierarchy.
+    let targetOrderId = null;
+    const prelimAttempt = await PaymentAttempt.findOne({
+      where: { rzpPaymentId: normalizedPaymentId },
+      attributes: ['id', 'orderId'],
+      transaction,
+    });
+    if (prelimAttempt) {
+      targetOrderId = prelimAttempt.orderId;
+    } else if (paymentEntity?.order_id) {
+      const prelimOrder = await Order.findOne({
+        where: { rzpOrderId: String(paymentEntity.order_id) },
+        attributes: ['id'],
+        transaction,
+      });
+      if (prelimOrder) {
+        targetOrderId = prelimOrder.id;
+      }
+    }
+    if (!targetOrderId) {
+      const prelimResolution = await PaymentResolution.findOne({
+        where: { rzpPaymentId: normalizedPaymentId },
+        attributes: ['id', 'orderId'],
+        transaction,
+      });
+      if (prelimResolution) {
+        targetOrderId = prelimResolution.orderId;
+      }
+    }
+
+    if (!targetOrderId) {
+      return { recorded: false, reason: 'ORDER_NOT_FOUND' };
+    }
+
+    // 1. Lock Order FIRST
+    const order = await Order.findByPk(targetOrderId, {
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
-
-    let order = null;
-    if (attempt) {
-      order = await Order.findByPk(attempt.orderId, {
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-    } else if (paymentEntity?.order_id) {
-      order = await Order.findOne({
-        where: { rzpOrderId: String(paymentEntity.order_id) },
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-    }
-
     if (!order) {
       return { recorded: false, reason: 'ORDER_NOT_FOUND' };
     }
 
-    const refundAmountPaise =
-      Number.isInteger(refundEntity?.amount) && refundEntity.amount >= 0
-        ? refundEntity.amount
-        : Number.isInteger(paymentEntity?.amount_refunded)
-          ? paymentEntity.amount_refunded
-          : null;
-
-    if (attempt) {
-      if (isProcessed) {
-        const totalRefunded = Math.max(
-          attempt.amountRefundedPaise,
-          refundAmountPaise ?? attempt.amountPaise
-        );
-        attempt.amountRefundedPaise = totalRefunded;
-        attempt.refundStatus =
-          paymentEntity?.refund_status ||
-          (totalRefunded >= attempt.amountPaise ? 'full' : 'partial');
-        if (totalRefunded >= attempt.amountPaise) {
-          attempt.status = PAYMENT_ATTEMPT_STATUSES.REFUNDED;
-        }
-      } else if (!isFailed && refundEntity) {
-        attempt.refundStatus = paymentEntity?.refund_status || attempt.refundStatus || 'pending';
-      }
-      await attempt.save({ transaction });
-    }
-
-    const resolution = await PaymentResolution.findOne({
-      where: { rzpPaymentId: String(targetPaymentId) },
+    // 2. Lock PaymentAttempt & PaymentResolution AFTER Order
+    const attempt = await PaymentAttempt.findOne({
+      where: { rzpPaymentId: normalizedPaymentId, orderId: order.id },
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
 
+    const resolution = await PaymentResolution.findOne({
+      where: { rzpPaymentId: normalizedPaymentId, orderId: order.id },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    const paymentReportedRefundedPaise =
+      Number.isInteger(paymentEntity?.amount_refunded) && paymentEntity.amount_refunded >= 0
+        ? paymentEntity.amount_refunded
+        : 0;
+
+    // Merge refund records across existing attempt/resolution maps so uniquely identified
+    // partial refunds accumulate accurately and duplicates/out-of-order events are idempotent.
+    const combinedExistingRecords = {
+      ...(attempt?.refundRecords && typeof attempt.refundRecords === 'object' ? attempt.refundRecords : {}),
+      ...(resolution?.refundRecords && typeof resolution.refundRecords === 'object' ? resolution.refundRecords : {}),
+    };
+
+    const merged = mergeRefundRecords(combinedExistingRecords, {
+      refundEntity,
+      isProcessed,
+      isFailed,
+      dbNow,
+    });
+
+    const verifiedCumulativePaise = Math.max(
+      attempt?.amountRefundedPaise || 0,
+      resolution?.refundedAmountPaise || 0,
+      merged.processedSumPaise,
+      paymentReportedRefundedPaise
+    );
+
+    if (attempt) {
+      attempt.refundRecords = merged.records;
+      attempt.amountRefundedPaise = verifiedCumulativePaise;
+
+      if (attempt.amountPaise > 0 && verifiedCumulativePaise >= attempt.amountPaise) {
+        attempt.status = PAYMENT_ATTEMPT_STATUSES.REFUNDED;
+        attempt.refundStatus = 'full';
+      } else if (verifiedCumulativePaise > 0) {
+        attempt.refundStatus = 'partial';
+      } else if (merged.hasPendingCreated) {
+        attempt.refundStatus = attempt.refundStatus || 'pending';
+      }
+      await attempt.save({ transaction });
+    }
+
     if (resolution) {
-      if (refundEntity?.id) {
-        resolution.externalRefundId = refundEntity.id;
-      }
-      if (refundAmountPaise !== null) {
-        resolution.refundedAmountPaise = refundAmountPaise;
-      }
+      resolution.refundRecords = merged.records;
       resolution.verifiedVia = source;
 
-      if (isProcessed) {
-        resolution.status = MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED;
-        resolution.resolvedAt = resolution.resolvedAt || dbNow;
-      } else if (isFailed) {
-        resolution.status = MANUAL_RESOLUTION_STATUSES.OPEN;
-        resolution.details = sanitizeShortString(
-          `External refund ${refundEntity?.id || ''} failed; manual resolution still required.`,
-          500
-        );
-      } else if (resolution.status === MANUAL_RESOLUTION_STATUSES.OPEN) {
-        resolution.status = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+      const isAlreadyResolved =
+        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
+        resolution.status === MANUAL_RESOLUTION_STATUSES.RESOLVED_MANUALLY;
+
+      if (merged.latestProcessedRefundId) {
+        resolution.externalRefundId = merged.latestProcessedRefundId;
+      } else if (refundEntity?.id && !isFailed && !resolution.externalRefundId) {
+        resolution.externalRefundId = refundEntity.id;
+      }
+
+      if (verifiedCumulativePaise > 0 || resolution.refundedAmountPaise !== null) {
+        resolution.refundedAmountPaise = verifiedCumulativePaise;
+      }
+
+      if (!isAlreadyResolved) {
+        if (verifiedCumulativePaise >= resolution.amountPaise) {
+          resolution.status = MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED;
+          resolution.resolvedAt = resolution.resolvedAt || dbNow;
+        } else if (verifiedCumulativePaise > 0) {
+          resolution.status = MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED;
+        } else if (isFailed) {
+          if (
+            resolution.status !== MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED &&
+            !merged.hasPendingCreated
+          ) {
+            resolution.status = MANUAL_RESOLUTION_STATUSES.OPEN;
+          }
+          resolution.details = sanitizeShortString(
+            `External refund ${refundEntity?.id || ''} failed; manual resolution still required.`,
+            500
+          );
+        } else if (resolution.status === MANUAL_RESOLUTION_STATUSES.OPEN) {
+          resolution.status = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+        }
       }
       await resolution.save({ transaction });
 
-      if (isProcessed && order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED) {
+      if (
+        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
+        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+      ) {
         const remainingOpen = await PaymentResolution.count({
           where: {
             orderId: order.id,
             status: [
               MANUAL_RESOLUTION_STATUSES.OPEN,
               MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL,
+              MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
             ],
           },
           transaction,

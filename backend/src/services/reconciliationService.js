@@ -16,6 +16,7 @@ const {
   getDatabaseNow,
   expireOrderReservations,
 } = require('./inventoryReservationService');
+const { priceStringToPaise } = require('../validators/productValidator');
 const paymentService = require('./paymentService');
 const paymentFinalizationService = require('./paymentFinalizationService');
 
@@ -215,13 +216,22 @@ async function reconcileSingleOrder({
     return { action: 'WOULD_RECONCILE', orderId: order.id, paymentState: order.paymentState };
   }
 
-  // 2. If no rzpOrderId was persisted yet (INITIATED / PROVIDER_ORDER_UNCERTAIN), query by receipt
+  // 2. If no rzpOrderId was persisted yet (INITIATED / PROVIDER_ORDER_UNCERTAIN / EXPIRED pending check), query by receipt
   let activeRzpOrderId = order.rzpOrderId || null;
   if (!activeRzpOrderId && order.providerReceipt) {
     try {
+      const expectedPaise = priceStringToPaise(order.amount);
+      const expectedCurrency = String(order.currency || 'INR').toUpperCase();
       const matches = await paymentService.findRzpOrdersByReceipt(order.providerReceipt);
-      if (matches.length > 0) {
-        activeRzpOrderId = matches[0].id;
+      const matched = (matches || []).find(
+        (m) =>
+          m &&
+          m.receipt === order.providerReceipt &&
+          Number(m.amount) === expectedPaise &&
+          String(m.currency || 'INR').toUpperCase() === expectedCurrency
+      );
+      if (matched) {
+        activeRzpOrderId = matched.id;
         await Order.update(
           {
             rzpOrderId: activeRzpOrderId,
@@ -261,10 +271,26 @@ async function reconcileSingleOrder({
 
   if (!activeRzpOrderId) {
     if (hasExpired) {
+      const wasUncertainCreation =
+        order.paymentState === PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN ||
+        Number(order.providerOrderAttempts || 0) > 0;
+      const keepPendingCheck = wasUncertainCreation && !pastUncertainGrace;
+
+      if (order.paymentState === PAYMENT_STATES.EXPIRED && heldReservations.length === 0) {
+        await Order.update(
+          {
+            reconcilePendingCheck: keepPendingCheck,
+            lastReconcileAttemptAt: effectiveAsOf,
+          },
+          { where: { id: order.id } }
+        );
+        return { action: keepPendingCheck ? 'HELD_PROVIDER_UNCERTAIN' : 'EXPIRED' };
+      }
+
       await expireOrderWithoutCapturedPayment({
         orderId: order.id,
         effectiveNow: effectiveAsOf,
-        reconcilePendingCheck: false,
+        reconcilePendingCheck: keepPendingCheck,
         lastReconcileError: null,
       });
       return { action: 'EXPIRED' };

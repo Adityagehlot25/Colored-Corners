@@ -42,7 +42,8 @@ export default function SellerProductsPage() {
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
-  const [unpublishingId, setUnpublishingId] = useState(null);
+  const [statusChangingId, setStatusChangingId] = useState(null);
+  const [statusChangingTarget, setStatusChangingTarget] = useState(null);
   const mutationLockRef = useRef(false);
   const isMountedRef = useRef(true);
   const mutationGenRef = useRef(0);
@@ -149,8 +150,8 @@ export default function SellerProductsPage() {
     }
   };
 
-  const handleQuickUnpublish = async (product) => {
-    if (mutationLockRef.current || product.inventoryMode !== 'LEGACY' || product.status === 'DRAFT') {
+  const handleQuickStatusChange = async (product, targetStatus) => {
+    if (mutationLockRef.current || !product || product.status === targetStatus) {
       return;
     }
     const token = localStorage.getItem('token');
@@ -162,11 +163,12 @@ export default function SellerProductsPage() {
     const mutGen = ++mutationGenRef.current;
     const authEpoch = getAuthEpoch ? getAuthEpoch() : null;
     mutationLockRef.current = true;
-    setUnpublishingId(product.id);
+    setStatusChangingId(product.id);
+    setStatusChangingTarget(targetStatus);
 
     try {
       const payload = {
-        status: 'DRAFT',
+        status: targetStatus,
         ...(product.updatedAt ? { expectedUpdatedAt: product.updatedAt } : {}),
       };
       const updated = await updateProductById({ token, productId: product.id, payload });
@@ -177,10 +179,19 @@ export default function SellerProductsPage() {
         return;
       }
       setInventory((prev) => prev.map((item) => (item.id === product.id ? updated : item)));
-      toast.success(`"${product.name}" moved to Draft.`);
+      refreshInventory?.({ expectedEpoch: authEpoch, expectedToken: token });
+      toast.success(
+        targetStatus === 'ACTIVE'
+          ? `"${product.name}" published to storefront.`
+          : `"${product.name}" moved to Draft.`
+      );
     } catch (err) {
       if (!isMountedRef.current || mutGen !== mutationGenRef.current) return;
-      const { handled, classified } = handleSessionFailure(err, 'Failed to unpublish product.', token);
+      const { handled, classified } = handleSessionFailure(
+        err,
+        targetStatus === 'ACTIVE' ? 'Failed to publish product.' : 'Failed to unpublish product.',
+        token
+      );
       toast.error(classified.message);
       if (!handled && classified.kind === 'conflict') {
         refreshInventory?.({ expectedEpoch: authEpoch, expectedToken: token });
@@ -188,7 +199,8 @@ export default function SellerProductsPage() {
     } finally {
       if (isMountedRef.current && mutGen === mutationGenRef.current) {
         mutationLockRef.current = false;
-        setUnpublishingId(null);
+        setStatusChangingId(null);
+        setStatusChangingTarget(null);
       }
     }
   };
@@ -540,7 +552,13 @@ export default function SellerProductsPage() {
                               metrics.availableStock > 0 ? 'text-[#2F5233]' : 'text-[#9A3424]'
                             }`}
                           >
-                            {metrics.availableStock} in stock
+                            {metrics.availableStock} available
+                          </span>
+                        )}
+
+                        {metrics.reservedStock > 0 && (
+                          <span className="block text-[11px] text-[#7D4E1D] mt-0.5">
+                            Physical: {metrics.physicalStock} · Reserved: {metrics.reservedStock}
                           </span>
                         )}
 
@@ -594,6 +612,30 @@ export default function SellerProductsPage() {
                           >
                             Edit
                           </Link>
+
+                          {isDraft ? (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusChange(product, 'ACTIVE')}
+                              disabled={statusChangingId === product.id}
+                              className="px-3 py-1.5 rounded-lg border border-[#C2D4B8] bg-[#E8EFE3] text-xs font-inter font-medium text-[#2F5233] hover:bg-[#DAE6D3] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {statusChangingId === product.id && statusChangingTarget === 'ACTIVE'
+                                ? 'Publishing...'
+                                : 'Publish'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusChange(product, 'DRAFT')}
+                              disabled={statusChangingId === product.id}
+                              className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-xs font-inter font-medium text-[#5C5140] hover:bg-[#FAF4E8] hover:text-[#3A332B] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {statusChangingId === product.id && statusChangingTarget === 'DRAFT'
+                                ? 'Unpublishing...'
+                                : 'Unpublish'}
+                            </button>
+                          )}
                         </>
                       ) : (
                         <>
@@ -605,14 +647,27 @@ export default function SellerProductsPage() {
                             Edit
                           </button>
 
-                          {!isDraft && (
+                          {isDraft ? (
                             <button
                               type="button"
-                              onClick={() => handleQuickUnpublish(product)}
-                              disabled={unpublishingId === product.id}
+                              onClick={() => handleQuickStatusChange(product, 'ACTIVE')}
+                              disabled={statusChangingId === product.id}
+                              className="px-3 py-1.5 rounded-lg border border-[#C2D4B8] bg-[#E8EFE3] text-xs font-inter font-medium text-[#2F5233] hover:bg-[#DAE6D3] transition-colors cursor-pointer disabled:opacity-50"
+                            >
+                              {statusChangingId === product.id && statusChangingTarget === 'ACTIVE'
+                                ? 'Publishing...'
+                                : 'Publish'}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleQuickStatusChange(product, 'DRAFT')}
+                              disabled={statusChangingId === product.id}
                               className="px-3 py-1.5 rounded-lg border border-[#DBD0BC] bg-white text-xs font-inter font-medium text-[#5C5140] hover:bg-[#FAF4E8] hover:text-[#3A332B] transition-colors cursor-pointer disabled:opacity-50"
                             >
-                              {unpublishingId === product.id ? 'Unpublishing...' : 'Unpublish'}
+                              {statusChangingId === product.id && statusChangingTarget === 'DRAFT'
+                                ? 'Unpublishing...'
+                                : 'Unpublish'}
                             </button>
                           )}
                         </>

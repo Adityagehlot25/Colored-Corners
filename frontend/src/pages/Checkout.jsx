@@ -556,7 +556,17 @@ export default function Checkout() {
         inFlightSubmitRef.current = false;
       }
     } catch (err) {
-      toast.error(err?.response?.data?.message || 'Unable to recover checkout right now.');
+      const errData = err?.response?.data || {};
+      const msg = errData?.message || 'Unable to recover checkout right now.';
+      toast.error(msg);
+      if (errData?.providerOrderUnconfirmed) {
+        setStatusNotice({
+          kind: 'uncertain_provider',
+          title: 'Gateway order not yet confirmed',
+          message: msg,
+          orderId: activeOrder.orderId,
+        });
+      }
       setIsProcessingPayment(false);
       inFlightSubmitRef.current = false;
       await syncOrderStatus(activeOrder.orderId);

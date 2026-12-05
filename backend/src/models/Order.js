@@ -183,6 +183,37 @@ const Order = sequelize.define('Order', {
     allowNull: true,
     defaultValue: null,
   },
+  // --- Phase 4D Controlled Cancellation & Inventory Restoration Tracking ---
+  cancelledAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    defaultValue: null,
+  },
+  cancelledBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    defaultValue: null,
+  },
+  cancellationReason: {
+    type: DataTypes.STRING(500),
+    allowNull: true,
+    defaultValue: null,
+  },
+  inventoryRestoredAt: {
+    type: DataTypes.DATE,
+    allowNull: true,
+    defaultValue: null,
+  },
+  inventoryRestoredBy: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    defaultValue: null,
+  },
+  inventoryRestorationSummary: {
+    type: DataTypes.JSONB,
+    allowNull: true,
+    defaultValue: null,
+  },
 }, {
   tableName: 'orders',
 });

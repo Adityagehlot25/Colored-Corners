@@ -667,10 +667,18 @@ export function validateEditorForm({
   isEditMode = false,
   initialProduct = null,
   state,
+  intent = 'save',
 }) {
   const fieldErrors = {};
   const variantErrors = {};
   const summaryErrors = [];
+
+  const isPublishingOrPublished =
+    intent === 'publish' ||
+    (intent !== 'unpublish' &&
+      isEditMode &&
+      initialProduct &&
+      (initialProduct.status === 'ACTIVE' || initialProduct.status === 'OUT_OF_STOCK'));
 
   const trimmedName = typeof state.name === 'string' ? state.name.trim() : '';
   if (!trimmedName || hasControlChar(state.name || '')) {
@@ -686,6 +694,9 @@ export function validateEditorForm({
   const trimmedDesc = typeof state.desc === 'string' ? state.desc.trim() : '';
   if (trimmedDesc.length > MAX_DESC_LENGTH) {
     fieldErrors.desc = `Description cannot exceed ${MAX_DESC_LENGTH} characters.`;
+  } else if (isPublishingOrPublished && !trimmedDesc) {
+    fieldErrors.desc =
+      'A product description is required for published products. Add a description or unpublish to Draft first.';
   }
 
   // Optional detail facets
@@ -712,6 +723,9 @@ export function validateEditorForm({
     fieldErrors.gallery = 'Wait for active image operations to finish before saving.';
   } else if (galleryItems.some((item) => item.status === 'failed')) {
     fieldErrors.gallery = 'Retry or remove failed image uploads before saving.';
+  } else if (isPublishingOrPublished && totalCombinedImages < 1) {
+    fieldErrors.gallery =
+      'At least one saved product photograph is required for published products.';
   }
 
   if (
@@ -801,6 +815,29 @@ export function validateEditorForm({
     const removedIds = computeRemovedVariantIds(initialProduct, state);
     if (removedIds.length > 0 && !state.confirmVariantRemovals) {
       fieldErrors.confirmVariantRemovals = `Confirm removal of ${removedIds.length} existing variant(s) before saving.`;
+    }
+  }
+
+  if (intent === 'publish') {
+    if (state.mode === EDITOR_MODES.SIMPLE) {
+      const sRes = validateWholeStockInput(state.simple?.stock);
+      if (state.simple?.isActive === false || (sRes.ok && sRes.value <= 0)) {
+        fieldErrors.simpleStock =
+          'Publishing requires at least one enabled variant with positive available stock.';
+      }
+    } else {
+      const includedRows = (Array.isArray(state.configurableRows) ? state.configurableRows : []).filter(
+        (r) => r.included
+      );
+      const hasEnabledInStock = includedRows.some((row) => {
+        if (row.isActive === false) return false;
+        const sRes = validateWholeStockInput(row.stock);
+        return sRes.ok && sRes.value > 0;
+      });
+      if (!hasEnabledInStock && !fieldErrors.variants) {
+        fieldErrors.variants =
+          'Publishing requires at least one enabled variant with positive available stock.';
+      }
     }
   }
 
@@ -1005,13 +1042,17 @@ export function findMatchingPersistedProductForDraft(inventoryList, snapshot) {
   return null;
 }
 
-export function buildUpdateProductPayload({ initialProduct, state }) {
+export function buildUpdateProductPayload({ initialProduct, state, targetStatus = null }) {
   const payload = {
     expectedUpdatedAt: initialProduct.updatedAt,
     name: state.name.trim(),
     category: state.category,
     desc: typeof state.desc === 'string' && state.desc.trim() ? state.desc.trim() : null,
   };
+
+  if (targetStatus) {
+    payload.status = targetStatus;
+  }
 
   // Facets patch preserving unknown keys and using null to delete explicitly cleared keys
   const initialFacets =

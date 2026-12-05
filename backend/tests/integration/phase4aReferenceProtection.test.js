@@ -160,7 +160,14 @@ describe('Phase 4A Integration: Reference Protection, Safe Deletion & Reservatio
     );
 
     // 4. Held reservation protects variant deletion and whole-product deletion
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Handcrafted ceramic platter for reservation test.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/platter.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const order2 = await Order.create({
       userId: customer.user.id,
       amount: '1448.00',
@@ -218,7 +225,14 @@ describe('Phase 4A Integration: Reference Protection, Safe Deletion & Reservatio
         ],
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Handcrafted ceramic platter for reservation test.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/platter.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     const legacyProd = await createLegacyProduct({
@@ -349,7 +363,14 @@ describe('Phase 4A Integration: Reference Protection, Safe Deletion & Reservatio
         stock: 4,
       },
     });
-    await Product.update({ status: 'ACTIVE' }, { where: { id: product.id } });
+    await Product.update(
+      {
+        status: 'ACTIVE',
+        desc: 'Handcrafted ceramic platter for reservation test.',
+        imgs: ['https://res.cloudinary.com/demo/image/upload/v1/platter.jpg'],
+      },
+      { where: { id: product.id } }
+    );
     const v1 = product.variants[0];
 
     const order = await Order.create({

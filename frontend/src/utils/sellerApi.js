@@ -185,8 +185,17 @@ export async function discardSellerProductImage({ token, imageId } = {}) {
   return res.data;
 }
 
-export async function fetchSellerOrders({ token, signal } = {}) {
-  const res = await axios.get(`${BACKEND_URL}/orders/seller`, {
+export async function fetchSellerOrders({ token, signal, scope } = {}) {
+  const query = scope ? `?scope=${encodeURIComponent(scope)}` : '';
+  const res = await axios.get(`${BACKEND_URL}/orders/seller${query}`, {
+    headers: buildAuthHeaders(token),
+    signal,
+  });
+  return Array.isArray(res.data) ? res.data : [];
+}
+
+export async function fetchManualPaymentResolutions({ token, signal } = {}) {
+  const res = await axios.get(`${BACKEND_URL}/orders/seller/resolutions`, {
     headers: buildAuthHeaders(token),
     signal,
   });
@@ -199,12 +208,39 @@ export async function updateSellerOrderStatus({
   status,
   carrier = null,
   trackingId = null,
+  reason = null,
 } = {}) {
   const payload = { status };
-  if (carrier) payload.carrier = carrier;
-  if (trackingId) payload.trackingId = trackingId;
+  if (typeof carrier === 'string' && carrier.trim()) payload.carrier = carrier.trim();
+  if (typeof trackingId === 'string' && trackingId.trim()) payload.trackingId = trackingId.trim();
+  if (typeof reason === 'string' && reason.trim()) payload.reason = reason.trim();
 
   const res = await axios.put(`${BACKEND_URL}/orders/${orderId}/status`, payload, {
+    headers: buildAuthHeaders(token),
+  });
+  return res.data;
+}
+
+export async function cancelSellerOrder({ token, orderId, reason = null } = {}) {
+  const payload = {};
+  if (typeof reason === 'string' && reason.trim()) payload.reason = reason.trim();
+  const res = await axios.post(`${BACKEND_URL}/orders/${orderId}/cancel`, payload, {
+    headers: buildAuthHeaders(token),
+  });
+  return res.data;
+}
+
+export async function restoreCancelledOrderInventory({
+  token,
+  orderId,
+  confirmSellable = true,
+  items,
+} = {}) {
+  const payload = { confirmSellable: Boolean(confirmSellable) };
+  if (Array.isArray(items)) {
+    payload.items = items;
+  }
+  const res = await axios.post(`${BACKEND_URL}/orders/${orderId}/restore-inventory`, payload, {
     headers: buildAuthHeaders(token),
   });
   return res.data;

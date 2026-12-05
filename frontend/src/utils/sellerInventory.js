@@ -97,10 +97,18 @@ export function getVariantDisplayMetrics(product) {
 
   if (!isVariantManaged) {
     const legacyStock = Number(product?.pStock ?? 0);
-    const availableStock = Number.isFinite(legacyStock) ? Math.max(0, legacyStock) : 0;
+    const physicalStock = Number.isFinite(legacyStock) ? Math.max(0, legacyStock) : 0;
+    const reservedStock = Number.isFinite(Number(product?.reservedStock))
+      ? Math.max(0, Number(product.reservedStock))
+      : 0;
+    const availableStock = Number.isFinite(Number(product?.availableStock))
+      ? Math.max(0, Number(product.availableStock))
+      : Math.max(0, physicalStock - reservedStock);
     const pricePaise = parsePriceToPaise(product?.price);
     return {
       isVariantManaged: false,
+      physicalStock,
+      reservedStock,
       availableStock,
       hasEnabledVariants: true,
       enabledVariantCount: 0,
@@ -118,6 +126,8 @@ export function getVariantDisplayMetrics(product) {
     const fallbackPaise = parsePriceToPaise(product?.price);
     return {
       isVariantManaged: true,
+      physicalStock: 0,
+      reservedStock: 0,
       availableStock: 0,
       hasEnabledVariants: false,
       enabledVariantCount: 0,
@@ -143,12 +153,21 @@ export function getVariantDisplayMetrics(product) {
     if (maxPaise === null || p > maxPaise) maxPaise = p;
   }
 
+  let physicalStock = 0;
+  let reservedStock = 0;
   let availableStock = 0;
   for (const variant of enabledVariants) {
     const stock = Number(variant.stock ?? 0);
-    if (Number.isFinite(stock) && stock > 0) {
-      availableStock += stock;
-    }
+    const vPhysical = Number.isFinite(stock) && stock > 0 ? stock : 0;
+    const vReserved = Number.isFinite(Number(variant.reservedStock))
+      ? Math.max(0, Number(variant.reservedStock))
+      : 0;
+    const vAvailable = Number.isFinite(Number(variant.availableStock))
+      ? Math.max(0, Number(variant.availableStock))
+      : Math.max(0, vPhysical - vReserved);
+    physicalStock += vPhysical;
+    reservedStock += vReserved;
+    availableStock += vAvailable;
   }
 
   const priceText =
@@ -165,6 +184,8 @@ export function getVariantDisplayMetrics(product) {
 
   return {
     isVariantManaged: true,
+    physicalStock,
+    reservedStock,
     availableStock,
     hasEnabledVariants: enabledVariants.length > 0,
     enabledVariantCount: enabledVariants.length,
@@ -303,8 +324,11 @@ export function buildLegacyUpdatePayload(editingProduct, formData) {
     price: formData.price,
     pStock: Number(formData.pStock),
     category: formData.category,
-    status: formData.status,
   };
+
+  if (!editingProduct || formData.status !== editingProduct.status) {
+    payload.status = formData.status;
+  }
 
   if (editingProduct?.updatedAt) {
     payload.expectedUpdatedAt = editingProduct.updatedAt;

@@ -11,11 +11,11 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 ## Verification Baseline
 
-- **Verification Date:** `2026-12-05`
+- **Verification Date:** `2026-12-06`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `8aa7f04e0118c6e447856c73b13863c66065f3a2`
-- **Local Working-Tree Scope:** Phase 4C Secure Checkout, Payments & Inventory Consistency (`commerceConstants.js`, `Order.js`, `PaymentAttempt.js`, `WebhookEvent.js`, `PaymentResolution.js`, `models/index.js`, Migration `006`, `checkoutValidator.js`, `checkoutService.js`, `paymentFinalizationService.js`, `razorpayGateway.js`, `paymentService.js`, `orderNotificationService.js`, `webhookService.js`, `reconciliationService.js`, `reconcileWorker.js`, `orderController.js`, `paymentController.js`, `webhookController.js`, `paymentRoutes.js`, `orderRoutes.js`, `server.js`, `Checkout.jsx`, `OrderSuccess.jsx`, `OrderFailed.jsx`, `CartSidebar.jsx`, `cartHelpers.js`, docs & tests).
-- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-051` capture explicitly deferred Phase 4 post-launch scope. Phase 4C resolves `CC-002`–`CC-006` and `CC-027` in the local working tree while leaving general product publishing & centralized staff fulfillment (`CC-001`, `Phase 4D`) and Phase 4E verification ahead.
+- **Baseline Commit:** `5404a40edd252e8ab3fc01e30f635c2be47ba01b`
+- **Local Working-Tree Scope:** Phase 4D Payment Hardening, Product Publishing, Centralized Internal Fulfillment & Snapshot Order History (Migration `007`, `commerceConstants.js`, `Order.js`, `PaymentAttempt.js`, `PaymentResolution.js`, `checkoutService.js`, `reconciliationService.js`, `webhookService.js`, `paymentFinalizationService.js`, `productMetrics.js`, `productValidator.js`, `productService.js`, `productController.js`, `inventoryReservationService.js`, `orderFinancialService.js`, `orderController.js`, `orderRoutes.js`, `sellerApi.js`, `sellerInventory.js`, `productEditor.js`, `cartHelpers.js`, `SellerProductsPage.jsx`, `SellerProductEditorPage.jsx`, `VariantInspectionPanel.jsx`, `SellerOrdersPage.jsx`, `OrderHistory.jsx`, `Checkout.jsx`, `LandingPage.jsx`, docs & tests).
+- **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred Phase 4 post-launch scope and maintainability cleanups. Phase 4D resolves `CC-001`, `CC-007`, `CC-009`, `CC-011`, and `CC-022` (and hardens `CC-005`/`CC-006`) while leaving Phase 4E verification and commercial launch blockers (`CC-043`, `CC-044`) ahead.
 
 ---
 
@@ -48,21 +48,20 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 | ID | Title | Severity | Effort | Verification | Scheduling | Release Gate |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| [CC-001](#cc-001--seller-order-ownership-enforcement) | Seller order ownership enforcement | P0 | S | Partially Addressed (`4C` Seller Guard Added; `4D` Staff Fulfillment Open) | Release Blocker (`Phase 4D`) | Before real staff fulfillment access |
-| [CC-002](#cc-002--separate-payment-confirmation-from-fulfillment-transitions) | Separate payment confirmation from fulfillment transitions | P0 | S | Resolved Locally (`Phase 4C`) | Completed (`Phase 4C`) | Verified in backend suites |
-| [CC-003](#cc-003--payment-and-inventory-consistency) | Payment and inventory consistency | P0 | L | Resolved Locally (`Phase 4C`) | Completed (`Phase 4C`) | Verified in DB concurrency & fault suites |
+| [CC-001](#cc-001--seller-order-ownership-enforcement) | Seller order ownership enforcement | P0 | S | Resolved Locally (`Phase 4D` Centralized Internal Staff Fulfillment) | Completed (`Phase 4D`) | Verified in backend & CDP checks |
+| [CC-002](#cc-002--separate-payment-confirmation-from-fulfillment-transitions) | Separate payment confirmation from fulfillment transitions | P0 | S | Resolved Locally (`Phase 4C` / `4D`) | Completed (`Phase 4C` / `4D`) | Verified in backend suites |
+| [CC-003](#cc-003--payment-and-inventory-consistency) | Payment and inventory consistency | P0 | L | Resolved Locally (`Phase 4C` / `4D`) | Completed (`Phase 4C` / `4D`) | Verified in DB concurrency & fault suites |
 | [CC-004](#cc-004--server-side-checkout-input-validation) | Server-side checkout input validation | P0 | M | Resolved Locally (`Phase 4C`) | Completed (`Phase 4C`) | Verified in backend & CDP checks |
-| [CC-005](#cc-005--manual-refund-resolution-flagging-following-successful-payment-and-failed-stock-deduction) | Manual refund flagging after payment & failed stock deduction | P0 | L | Resolved Locally (`Phase 4C`) | Completed (`Phase 4C`) | Verified with `PaymentResolution` & webhooks |
+| [CC-005](#cc-005--manual-refund-resolution-flagging-following-successful-payment-and-failed-stock-deduction) | Manual refund flagging after payment & failed stock deduction | P0 | L | Resolved Locally (`Phase 4C`; Hardened `4D` Partial Refunds) | Completed (`Phase 4C` / `4D`) | Verified with Migration `007`, `PaymentResolution` & webhooks |
 | [CC-043](#cc-043--tax-gst-treatment-and-invoicing-compliance) | Tax / GST calculation and invoicing compliance | P0 | L | Conditional — Legal/Tax Finalization Required | Release Blocker | Before commercial launch |
 | [CC-044](#cc-044--live-razorpay-production-activation) | Live Razorpay production activation & merchant verification | P0 | M | Verified Open | Release Blocker | Before live customer payments |
 
 ### Detailed P0 Entries
 
 #### CC-001 — Seller order ownership enforcement
-- **Severity:** P0 | **Benefit:** Very High | **Effort:** S | **Verification:** Partially Addressed (`Phase 4C` Guard; `Phase 4D` Centralized Fulfillment Open) | **Scheduling:** Active (`Phase 4D`)
-- **Release Gate:** Before real internal-staff fulfillment access.
-- **Issue:** Phase 4C closed `updateStatus` cross-seller mutation (`OrderItem` + `Product.sellerId` check unless `ADMIN`), blocked unfinalized Phase 4C orders, and blocked `PENDING -> PAID`; full centralized internal-staff fulfillment authorization and UI remain in Phase 4D (`ADR-022`).
-- **Evidence:** `backend/src/controllers/orderController.js` (`updateStatus`, `getSellerOrders`), `backend/src/routes/orderRoutes.js`, `backend/src/middlewares/authMiddleware.js`.
+- **Severity:** P0 | **Benefit:** Very High | **Effort:** S | **Verification:** Resolved Locally (`Phase 4D`) | **Scheduling:** Completed (`Phase 4D`)
+- **Resolution:** Phase 4D completed centralized single-brand internal team fulfillment (`protect` + `requireInternalSeller` replacing partial `sellerId` filtering on `/orders/seller`, `/orders/:id/status`, `/orders/:id/cancel`, `/orders/:id/restore-inventory`, `/orders/seller/resolutions`), strict FSM transitions (`PAID -> PROCESSING -> SHIPPED -> DELIVERED` + pre-dispatch `CANCELLED`), and optional validated shipping fields (`ADR-022`, `ADR-028`).
+- **Evidence:** `backend/src/controllers/orderController.js`, `backend/src/routes/orderRoutes.js`, `backend/src/middlewares/authMiddleware.js`, `frontend/src/pages/seller/SellerOrdersPage.jsx`.
 
 #### CC-002 — Separate payment confirmation from fulfillment transitions
 - **Severity:** P0 | **Benefit:** Very High | **Effort:** S | **Verification:** Resolved Locally (`Phase 4C`) | **Scheduling:** Completed (`Phase 4C`)
@@ -77,8 +76,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Resolution:** Rejects client-provided `cartItems`, `amount`, or `status`; validates persisted `Cart`/`CartItem` + locked `Product`/`ProductVariant`, active status, no pre-orders, Indian shipping addresses (`checkoutValidator.js`), `idempotencyKey`, and `expectedQuote`.
 
 #### CC-005 — Manual refund resolution flagging following successful payment and failed stock deduction
-- **Severity:** P0 | **Benefit:** Very High | **Effort:** L | **Verification:** Resolved Locally (`Phase 4C`) | **Scheduling:** Completed (`Phase 4C`)
-- **Resolution:** Added durable `PaymentAttempt` & `PaymentResolution` models tracking `MANUAL_RESOLUTION_REQUIRED` / `OPEN` cases (`LATE_PAYMENT_OUT_OF_STOCK`, `DUPLICATE_CAPTURED_PAYMENT`, `AMOUNT_MISMATCH`) and transitioning to `EXTERNALLY_RESOLVED` / `EXTERNALLY_REFUNDED` upon verified external `refund.*` webhooks (`CC-047` automated refund API remains deferred).
+- **Severity:** P0 | **Benefit:** Very High | **Effort:** L | **Verification:** Resolved Locally (`Phase 4C`; Hardened `Phase 4D`) | **Scheduling:** Completed (`Phase 4C` / `4D`)
+- **Resolution:** Added durable `PaymentAttempt` & `PaymentResolution` tracking `MANUAL_RESOLUTION_REQUIRED` / `OPEN` cases (`LATE_PAYMENT_OUT_OF_STOCK`, `LATE_PAYMENT_PRODUCT_UNAVAILABLE`, `DUPLICATE_CAPTURED_PAYMENT`, `AMOUNT_MISMATCH`, `ORDER_CANCELLED_PRE_DISPATCH`); Phase 4D (Migration `007` + `recordExternalRefund`) added `Order -> PaymentAttempt -> PaymentResolution` lock ordering, idempotent `rfnd_*` `refundRecords` partial refund accumulation (`PARTIALLY_REFUNDED` preserving unresolved balances), and `EXTERNALLY_REFUNDED` / `EXTERNALLY_RESOLVED` completion transitions (`CC-047` automated refund API remains deferred).
 
 #### CC-043 — Tax / GST treatment and invoicing compliance
 - **Severity:** P0 | **Benefit:** Very High (regulatory and commercial launch compliance) | **Effort:** L | **Verification:** Conditional — Legal/Tax Finalization Required | **Scheduling:** Release Blocker
@@ -102,10 +101,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/services/webhookService.js`, `reconciliationService.js`, `reconcileWorker.js`, `checkoutService.js`, `webhookController.js`, `server.js`, `Order.js`, `WebhookEvent.js`.
 
 #### CC-007 — End-to-end product variant persistence
-- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Partially Resolved (`Phase 1`, `4A`, `4B`, `4C` Completed; `Phase 4D` Publishing & Order History Remaining) | **Scheduling:** Active (`Phase 4D`)
-- **Release Gate:** Before publishing variant-managed products or selling items with selectable variants.
-- **Issue:** Phases `1`–`4C` complete `ProductVariant`, `OrderItem` immutable snapshots, `InventoryReservation` holds/consumption, variant-aware cart & merge, and variant-aware checkout/verification/webhooks. General product publishing (`Phase 4D`) and snapshot-aware `OrderHistory.jsx` (`Phase 4D`) remain ahead.
-- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `CartItem.js`, `OrderItem.js`, `InventoryReservation.js`, `publicProductService.js`, `cartService.js`, `paymentController.js`, `frontend/src/pages/ProductDetail.jsx`, `ProductCard.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Checkout.jsx`.
+- **Severity:** P1 | **Benefit:** Very High (customers receive the selected color/size) | **Effort:** L–XL | **Verification:** Resolved Locally (`Phase 1`–`4D`) | **Scheduling:** Completed (`Phase 4D`)
+- **Resolution:** Completed across Phases `1`–`4D`: `ProductVariant`, `OrderItem` immutable snapshots, `InventoryReservation` holds/consumption, variant-aware cart & merge, checkout/verification/webhooks, explicit in-transaction draft publication (`VARIANT_STOREFRONT_ENABLED`), and snapshot-aware `OrderHistory.jsx`.
+- **Files:** `backend/src/models/ProductVariant.js`, `Product.js`, `CartItem.js`, `OrderItem.js`, `InventoryReservation.js`, `publicProductService.js`, `productService.js`, `productValidator.js`, `cartService.js`, `paymentController.js`, `orderController.js`, `frontend/src/pages/{ProductDetail,OrderHistory,Checkout,seller/SellerProductEditorPage}.jsx`.
 
 #### CC-008 — Pre-order inventory semantics
 - **Severity:** P1 | **Benefit:** High (correct handling of future-stock/made-to-order items) | **Effort:** M | **Verification:** Conditional — Product Decision Required | **Scheduling:** Deferred
@@ -113,9 +111,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/models/Product.js`, `productValidator.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`.
 
 #### CC-009 — Public product visibility
-- **Severity:** P1 | **Benefit:** High (prevents unintended exposure of unpublished `DRAFT` items) | **Effort:** S | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 1)
-- **Resolution:** `getAllProducts` (`ACTIVE` + `LEGACY`), `getProductById` (`LEGACY` + `status !== 'DRAFT'`), `cartController`, `paymentController`, and `inventoryService` now exclude `DRAFT` and `VARIANT` products from public visibility and legacy purchasing while keeping `OUT_OF_STOCK` legacy detail views accessible.
-- **Files:** `backend/src/controllers/productController.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`, `productRoutes.js`, `Product.js`.
+- **Severity:** P1 | **Benefit:** High (prevents unintended exposure of unpublished `DRAFT` items) | **Effort:** S | **Verification:** Resolved Locally (`Phase 1`, `4B`, `4D`) | **Scheduling:** Completed (`Phase 1` / `4B` / `4D`)
+- **Resolution:** `DRAFT` products remain strictly excluded from public `/products` & `/products/:id` and unpurchasable; Phase 4D enables explicit `VARIANT` publishing (`VARIANT_STOREFRONT_ENABLED`) with in-transaction `validatePublishEligibility` while keeping `OUT_OF_STOCK` items visible at the bottom of the catalogue.
+- **Files:** `backend/src/controllers/productController.js`, `backend/src/services/{publicProductService,productService}.js`, `backend/src/validators/productValidator.js`, `cartController.js`, `paymentController.js`, `inventoryService.js`.
 
 #### CC-010 — Product mutation field allowlisting
 - **Severity:** P1 | **Benefit:** High (prevents unauthorized overwrites of protected fields) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 1)
@@ -123,9 +121,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/validators/productValidator.js`, `backend/src/services/productService.js`, `backend/src/controllers/productController.js`.
 
 #### CC-011 — Centralized internal staff fulfillment architecture
-- **Severity:** P1 | **Benefit:** Very High (centralized fulfillment across internal team products) | **Effort:** M | **Verification:** Decision Finalized (`ADR-022`) — Phase 4D Implementation Remaining | **Scheduling:** Planned (`Phase 4D`)
-- **Issue:** Owner finalized single-brand centralized fulfillment (`ADR-022`): customers may combine products created by different internal team members in one order, and explicitly authorized internal staff perform centralized order fulfillment rather than multi-vendor split shipments. `Order` retains one order-level status (`CC-001`, `CC-002` remain open until Phase 4D).
-- **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `OrderHistory.jsx`.
+- **Severity:** P1 | **Benefit:** Very High (centralized fulfillment across internal team products) | **Effort:** M | **Verification:** Resolved Locally (`Phase 4D`) | **Scheduling:** Completed (`Phase 4D`)
+- **Resolution:** Implemented single-brand centralized fulfillment (`ADR-022`, `ADR-028`): approved internal team members (`ADMIN` and verified approved `SELLER`) can view and fulfill studio orders across mixed creators, cancel pre-dispatch orders cleanly, monitor `PaymentResolution` states, and explicitly restore sellable inventory once.
+- **Files:** `backend/src/models/Order.js`, `OrderItem.js`, `Product.js`, `orderController.js`, `orderRoutes.js`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `OrderHistory.jsx`.
 
 #### CC-012 — Cart quantity validation and concurrency consistency
 - **Severity:** P1 | **Benefit:** High (reliable basket quantities under malformed or concurrent requests) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
@@ -181,9 +179,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/services/cartService.js`, `cartController.js`, `cartRoutes.js`, `frontend/src/pages/OAuthSuccess.jsx`, `CartContext.jsx`.
 
 #### CC-022 — Sold-out catalogue visibility
-- **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Decision Finalized (`ADR-022`) — Phase 4D Implementation Remaining | **Scheduling:** Planned (`Phase 4D`)
-- **Issue:** Currently `getAllProducts` filters `status: 'ACTIVE'` & `inventoryMode: 'LEGACY'` while `deductStockAtomically` transitions exhausted non-pre-order legacy items to `OUT_OF_STOCK`. Per `ADR-022`, Phase 4D will keep published sold-out products visible at the bottom of the catalogue with a Sold Out indicator, restore availability when restocked, and keep manually unpublished `DRAFT`s private on restock.
-- **Files:** `backend/src/controllers/productController.js`, `inventoryService.js`, `Product.js`, `frontend/src/pages/Dashboard.jsx`, `ProductCard.jsx`.
+- **Severity:** P2 | **Benefit:** High (consistent product discovery and availability UX) | **Effort:** S–M | **Verification:** Resolved Locally (`Phase 4D`) | **Scheduling:** Completed (`Phase 4D`)
+- **Resolution:** Published `OUT_OF_STOCK` products (both `LEGACY` and `VARIANT`) remain visible at the bottom of `publicProductService.js` / `LandingPage.jsx` with `Sold Out` badges; `deriveProductLifecycleStatus` automatically synchronizes `ACTIVE <-> OUT_OF_STOCK` on stock exhaustion and restock while keeping `DRAFT` private when restocked.
+- **Files:** `backend/src/utils/productMetrics.js`, `backend/src/services/{publicProductService,productService,inventoryReservationService}.js`, `frontend/src/pages/LandingPage.jsx`, `frontend/src/components/common/ProductCard.jsx`.
 
 #### CC-023 — Product category standardization
 - **Severity:** P2 | **Benefit:** High (consistent categorization across storefront and seller flows) | **Effort:** M | **Verification:** Partially Resolved Locally (New Products Standardized; Legacy Mock Data Preserved) | **Scheduling:** Planned (Pre-Launch Mock Cleanup)
@@ -298,6 +296,11 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 #### CC-051 — Automated courier and delivery service API integration
 - **Severity:** P2 | **Benefit:** Medium (automated airway bill generation and tracking sync) | **Effort:** L | **Verification:** Decision Finalized (`ADR-022`) | **Scheduling:** Deferred
 - **Issue:** Fulfillment uses manual owner-entered optional `carrier` and `trackingId` fields; live courier API integrations (e.g., Shiprocket/Delhivery/BlueDart) are explicitly deferred.
+
+#### CC-052 — Modularize `checkoutService.js` and `paymentFinalizationService.js`
+- **Severity:** P3 | **Benefit:** Medium (smaller, easier-to-maintain backend payment modules) | **Effort:** M | **Verification:** Verified Open (`checkoutService.js` & `paymentFinalizationService.js` exceed 1,000 LOC each) | **Scheduling:** Deferred
+- **Issue:** Both files bundle several cohesive transaction workflows (checkout initiation/recovery, payment verification, capture durability, fulfillment finalization, and refund accounting). Splitting them into smaller focused sub-modules is deferred to a post-rollout maintainability pass to avoid unnecessary churn during Phase 4 delivery.
+- **Files:** `backend/src/services/checkoutService.js`, `backend/src/services/paymentFinalizationService.js`.
 
 ---
 

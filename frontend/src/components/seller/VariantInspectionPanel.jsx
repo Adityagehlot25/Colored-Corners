@@ -11,7 +11,7 @@ export default function VariantInspectionPanel({ product, metrics }) {
             Variant Breakdown ({variants.length})
           </h4>
           <p className="font-inter text-xs text-[#5C5140]/80 mt-0.5">
-            Read-only inspection. Full variant and image editing arrives in Phase 3B; variant-managed products remain private drafts until Phase 4.
+            Read-only breakdown showing physical stock, active checkout holds, and available units.
           </p>
         </div>
 
@@ -41,6 +41,10 @@ export default function VariantInspectionPanel({ product, metrics }) {
             {variants.map((variant) => {
               const isEnabled = variant.isActive !== false;
               const stockNum = Number(variant.stock ?? 0);
+              const reservedNum = Number(variant.reservedStock ?? 0);
+              const availableNum = Number.isFinite(Number(variant.availableStock))
+                ? Number(variant.availableStock)
+                : Math.max(0, stockNum - reservedNum);
               const isOutOfStock = isEnabled && stockNum <= 0;
 
               return (
@@ -62,9 +66,16 @@ export default function VariantInspectionPanel({ product, metrics }) {
 
                   <div className="font-inter text-sm text-[#5C5140]">
                     {isEnabled ? (
-                      <span className={stockNum > 0 ? 'text-[#2F5233] font-medium' : 'text-[#9A3424] font-medium'}>
-                        {stockNum} {stockNum === 1 ? 'unit' : 'units'}
-                      </span>
+                      <div>
+                        <span className={availableNum > 0 ? 'text-[#2F5233] font-medium' : 'text-[#9A3424] font-medium'}>
+                          {availableNum} avail.
+                        </span>
+                        {reservedNum > 0 && (
+                          <span className="block text-[11px] text-[#7D4E1D]">
+                            {stockNum} phys · {reservedNum} held
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-[#5C5140]/70">
                         {stockNum} stored (excluded)

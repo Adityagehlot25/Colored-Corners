@@ -55,7 +55,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
-    assert.equal(expectedMigrationFiles.length, 6);
+    assert.equal(expectedMigrationFiles.length, 7);
     assert.equal(
       expectedMigrationFiles[3],
       '202612040004_phase4a_variant_commerce_foundation.js'
@@ -67,6 +67,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
     assert.equal(
       expectedMigrationFiles[5],
       '202612050006_phase4c_checkout_payments_lifecycle.js'
+    );
+    assert.equal(
+      expectedMigrationFiles[6],
+      '202612050007_phase4d_refund_accounting_and_cancellation.js'
     );
 
     await recreateTestDb(adminSeq, FRESH_DB);
@@ -733,7 +737,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       );
 
       const migRes = await runMigrations(seq);
-      assert.deepEqual(migRes.executed, ['202612050006_phase4c_checkout_payments_lifecycle.js']);
+      assert.deepEqual(migRes.executed, [
+        '202612050006_phase4c_checkout_payments_lifecycle.js',
+        '202612050007_phase4d_refund_accounting_and_cancellation.js',
+      ]);
 
       // Historical rows remain intact
       const [[histOrder]] = await seq.query(
@@ -774,6 +781,103 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
         `SELECT confdeltype FROM pg_constraint WHERE conname = 'carts_userId_fkey';`
       );
       assert.equal(fkRow?.confdeltype, 'c');
+    } finally {
+      await seq.close();
+    }
+  });
+
+  it('upgrades a Phase 4C database via Migration 007 idempotently and enforces Phase 4D constraints', async () => {
+    await recreateTestDb(adminSeq, PHASE3_DB);
+    const seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${PHASE3_DB}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      await runMigrations(seq, {
+        onlyFiles: [
+          '202612030001_initial_legacy_schema_baseline.js',
+          '202612030002_phase1_product_variants_and_seller_approval.js',
+          '202612030003_phase2_product_images.js',
+          '202612040004_phase4a_variant_commerce_foundation.js',
+          '202612050005_phase4b_cart_identity_uniqueness.js',
+          '202612050006_phase4c_checkout_payments_lifecycle.js',
+        ],
+      });
+
+      const userId = crypto.randomUUID();
+      const orderId = crypto.randomUUID();
+      const resId = crypto.randomUUID();
+
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES (:userId, 'm7_cust@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, NOW(), NOW());`,
+        { replacements: { userId } }
+      );
+      await seq.query(
+        `INSERT INTO orders (id, "userId", amount, subtotal, "shippingAmount", status, "paymentState", "createdAt", "updatedAt")
+         VALUES (:orderId, :userId, 550.00, 500.00, 50.00, 'PAID', 'FINALIZED', NOW(), NOW());`,
+        { replacements: { orderId, userId } }
+      );
+      await seq.query(
+        `INSERT INTO payment_resolutions (id, "orderId", "rzpPaymentId", "amountPaise", currency, environment, reason, status, "createdAt", "updatedAt")
+         VALUES (:resId, :orderId, 'pay_m7_existing', 55000, 'INR', 'TEST', 'LATE_PAYMENT_OUT_OF_STOCK', 'OPEN', NOW(), NOW());`,
+        { replacements: { resId, orderId } }
+      );
+
+      const migRes = await runMigrations(seq);
+      assert.deepEqual(migRes.executed, ['202612050007_phase4d_refund_accounting_and_cancellation.js']);
+
+      // Re-running migration step on upgraded DB is a clean no-op
+      const migAgain = await runMigrations(seq);
+      assert.equal(migAgain.executed.length, 0);
+
+      // Existing PaymentResolution row gets default empty object refundRecords
+      const [[resRow]] = await seq.query(
+        `SELECT status, "refundRecords" FROM payment_resolutions WHERE id = :resId;`,
+        { replacements: { resId } }
+      );
+      assert.equal(resRow.status, 'OPEN');
+      assert.deepEqual(resRow.refundRecords, {});
+
+      // PARTIALLY_REFUNDED status is allowed; non-object refundRecords & bad status rejected
+      await seq.query(
+        `UPDATE payment_resolutions SET status = 'PARTIALLY_REFUNDED', "refundRecords" = '{"rfnd_1":{"amountPaise":10000}}'::jsonb WHERE id = :resId;`,
+        { replacements: { resId } }
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE payment_resolutions SET "refundRecords" = '[]'::jsonb WHERE id = :resId;`,
+            { replacements: { resId } }
+          ),
+        (err) => err.parent?.constraint === 'payment_resolutions_refund_records_obj_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE payment_resolutions SET status = 'BOGUS_STATUS' WHERE id = :resId;`,
+            { replacements: { resId } }
+          ),
+        (err) => err.parent?.constraint === 'payment_resolutions_status_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `INSERT INTO payment_attempts (id, "orderId", "userId", "rzpOrderId", "rzpPaymentId", "amountPaise", currency, environment, status, source, "refundRecords", "createdAt", "updatedAt")
+             VALUES (:id, :orderId, :userId, 'order_bad', 'pay_bad_mig7', 55000, 'INR', 'TEST', 'CAPTURED', 'WEBHOOK', '[]'::jsonb, NOW(), NOW());`,
+            { replacements: { id: crypto.randomUUID(), orderId, userId } }
+          ),
+        (err) => err.parent?.constraint === 'payment_attempts_refund_records_obj_chk'
+      );
+
+      // orders cancellation and restoration columns exist cleanly
+      const [[orderCols]] = await seq.query(
+        `SELECT "cancelledAt", "cancelledBy", "cancellationReason", "inventoryRestoredAt", "inventoryRestoredBy", "inventoryRestorationSummary" FROM orders WHERE id = :orderId;`,
+        { replacements: { orderId } }
+      );
+      assert.equal(orderCols.cancelledAt, null);
+      assert.equal(orderCols.inventoryRestoredAt, null);
     } finally {
       await seq.close();
     }

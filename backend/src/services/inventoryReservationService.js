@@ -13,7 +13,7 @@ const { RESERVATION_STATES, getReservationTtlSeconds } = require('../constants/c
 const { isVariantStorefrontEnabled } = require('../config/featureFlags');
 const { isValidUuid } = require('../validators/productValidator');
 const { AppError } = require('../utils/appError');
-const { computeDerivedParentMetrics } = require('../utils/productMetrics');
+const { computeDerivedParentMetrics, deriveProductLifecycleStatus } = require('../utils/productMetrics');
 
 /**
  * Global Locking Hierarchy (Cycle-Free DAG):
@@ -684,7 +684,7 @@ async function consumeOrderReservations({ orderId, now = null, transaction } = {
     await variant.save({ transaction });
   }
 
-  // Verify and deduct physical legacy stock
+  // Verify and deduct physical legacy stock & sync published status (preserving DRAFT)
   for (const [productId, qtyToDeduct] of legacyProductDeductions.entries()) {
     const product = productById.get(productId);
     if (Number(product.pStock) < qtyToDeduct) {
@@ -694,10 +694,16 @@ async function consumeOrderReservations({ orderId, now = null, transaction } = {
       );
     }
     product.pStock = Number(product.pStock) - qtyToDeduct;
+    product.status = deriveProductLifecycleStatus({
+      currentStatus: product.status,
+      inventoryMode: INVENTORY_MODES.LEGACY,
+      pStock: product.pStock,
+      isPre: product.isPre,
+    });
     await product.save({ transaction });
   }
 
-  // Recompute derived parent physical metrics for affected VARIANT products
+  // Recompute derived parent physical metrics and published stock status for affected VARIANT products
   for (const pid of Array.from(affectedVariantProductIds).sort()) {
     const product = productById.get(pid);
     const productVariants = lockedVariants.filter((v) => v.productId === pid);
@@ -705,6 +711,11 @@ async function consumeOrderReservations({ orderId, now = null, transaction } = {
       const derived = computeDerivedParentMetrics(productVariants);
       product.price = derived.price;
       product.pStock = derived.pStock;
+      product.status = deriveProductLifecycleStatus({
+        currentStatus: product.status,
+        inventoryMode: INVENTORY_MODES.VARIANT,
+        variants: productVariants,
+      });
       await product.save({ transaction });
     }
   }
@@ -1074,7 +1085,10 @@ async function consumeOrFulfillOrderReservations({ orderId, now = null, transact
       throw err;
     }
 
-    if (product.status !== 'ACTIVE' || product.isPre) {
+    if (
+      (product.status !== 'ACTIVE' && product.status !== 'OUT_OF_STOCK') ||
+      product.isPre
+    ) {
       const err = new AppError(409, `Product "${product.name}" is no longer available for purchase.`);
       err.resolutionReason = 'LATE_PAYMENT_PRODUCT_UNAVAILABLE';
       throw err;
@@ -1116,9 +1130,14 @@ async function consumeOrFulfillOrderReservations({ orderId, now = null, transact
 
   for (const [variantId, reqQty] of variantAgg.entries()) {
     const variant = variantById.get(variantId);
+    const parentProduct = productById.get(variant.productId);
     const heldByOthers = heldMap.byVariantId.get(variantId) || 0;
     const available = Number(variant.stock) - heldByOthers;
-    if (available < reqQty || Number(variant.stock) < reqQty) {
+    if (
+      parentProduct?.status === 'OUT_OF_STOCK' ||
+      available < reqQty ||
+      Number(variant.stock) < reqQty
+    ) {
       const err = new AppError(
         409,
         `Insufficient available stock for late fulfillment of variant "${variant.sku}". Available: ${Math.max(0, available)}, required: ${reqQty}.`
@@ -1132,7 +1151,11 @@ async function consumeOrFulfillOrderReservations({ orderId, now = null, transact
     const product = productById.get(productId);
     const heldByOthers = heldMap.byLegacyProductId.get(productId) || 0;
     const available = Number(product.pStock) - heldByOthers;
-    if (available < reqQty || Number(product.pStock) < reqQty) {
+    if (
+      product.status === 'OUT_OF_STOCK' ||
+      available < reqQty ||
+      Number(product.pStock) < reqQty
+    ) {
       const err = new AppError(
         409,
         `Insufficient available stock for late fulfillment of "${product.name}". Available: ${Math.max(0, available)}, required: ${reqQty}.`
@@ -1151,6 +1174,12 @@ async function consumeOrFulfillOrderReservations({ orderId, now = null, transact
   for (const [productId, reqQty] of legacyAgg.entries()) {
     const product = productById.get(productId);
     product.pStock = Number(product.pStock) - reqQty;
+    product.status = deriveProductLifecycleStatus({
+      currentStatus: product.status,
+      inventoryMode: INVENTORY_MODES.LEGACY,
+      pStock: product.pStock,
+      isPre: product.isPre,
+    });
     await product.save({ transaction });
   }
 
@@ -1161,6 +1190,11 @@ async function consumeOrFulfillOrderReservations({ orderId, now = null, transact
       const derived = computeDerivedParentMetrics(productVariants);
       product.price = derived.price;
       product.pStock = derived.pStock;
+      product.status = deriveProductLifecycleStatus({
+        currentStatus: product.status,
+        inventoryMode: INVENTORY_MODES.VARIANT,
+        variants: productVariants,
+      });
       await product.save({ transaction });
     }
   }

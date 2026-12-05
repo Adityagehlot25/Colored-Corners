@@ -21,6 +21,7 @@ const {
   MAX_DECIMAL_PAISE,
 } = require('../constants/productConstants');
 const { IMAGE_MODES } = require('../constants/mediaConstants');
+const { isVariantStorefrontEnabled } = require('../config/featureFlags');
 const { isTrustedManagedCloudinaryUrl } = require('../utils/mediaDelivery');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -629,19 +630,164 @@ function validatePublishEligibility(product, nextState = {}) {
   const targetStatus = nextState.status !== undefined ? nextState.status : product.status;
   const targetStock = nextState.pStock !== undefined ? nextState.pStock : product.pStock;
   const targetIsPre = nextState.isPre !== undefined ? nextState.isPre : product.isPre;
+  const explicitStatus = nextState.explicitStatus;
 
   if (!PRODUCT_STATUSES.includes(targetStatus)) {
     return { ok: false, status: 400, message: `Invalid status "${targetStatus}".` };
   }
 
   if (product.inventoryMode === INVENTORY_MODES.VARIANT) {
-    if (targetStatus !== 'DRAFT') {
+    if (targetStatus === 'DRAFT') {
+      return { ok: true };
+    }
+
+    const requiresStorefrontRollout =
+      product.status === 'DRAFT' || explicitStatus === 'ACTIVE';
+    const storefrontEnabled =
+      nextState.variantStorefrontEnabled !== undefined
+        ? Boolean(nextState.variantStorefrontEnabled)
+        : isVariantStorefrontEnabled();
+    if (requiresStorefrontRollout && !storefrontEnabled) {
       return {
         ok: false,
         status: 409,
-        message: 'Variant-managed products must remain in DRAFT status during Phase 1 until customer variant purchasing is enabled.',
+        message: 'Product publishing is currently disabled because VARIANT_STOREFRONT_ENABLED is off.',
       };
     }
+
+    if (product.status === 'DRAFT' && targetStatus === 'OUT_OF_STOCK') {
+      return {
+        ok: false,
+        status: 409,
+        message: 'Cannot publish a draft directly as Out of Stock. Ensure at least one enabled variant has available inventory and publish as Active.',
+      };
+    }
+
+    const targetName = nextState.name !== undefined ? nextState.name : product.name;
+    const nameRes = validateProductName(targetName);
+    if (!nameRes.ok) {
+      return { ok: false, status: 400, message: nameRes.message };
+    }
+
+    const targetCategory = nextState.category !== undefined ? nextState.category : product.category;
+    const catRes = validateApprovedCategory(targetCategory);
+    if (!catRes.ok) {
+      return { ok: false, status: 400, message: catRes.message };
+    }
+
+    const targetDesc = nextState.desc !== undefined ? nextState.desc : product.desc;
+    if (typeof targetDesc !== 'string' || targetDesc.trim().length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'A non-empty product description is required for published products. Add a description or unpublish to Draft first.',
+      };
+    }
+    if (targetDesc.trim().length > MAX_DESC_LENGTH) {
+      return {
+        ok: false,
+        status: 400,
+        message: `Product description cannot exceed ${MAX_DESC_LENGTH} characters.`,
+      };
+    }
+
+    const targetImageMode = nextState.imageMode !== undefined ? nextState.imageMode : product.imageMode;
+    const targetImgs = nextState.imgs !== undefined ? nextState.imgs : product.imgs;
+    const hasValidImgs = Array.isArray(targetImgs) && targetImgs.some((url) => isValidImageUrl(url));
+
+    if (targetImageMode === IMAGE_MODES.MANAGED) {
+      const attachedImages =
+        nextState.attachedImages !== undefined ? nextState.attachedImages : product.images;
+      const attachedCount =
+        nextState.attachedImageCount !== undefined
+          ? nextState.attachedImageCount
+          : Array.isArray(attachedImages)
+            ? attachedImages.length
+            : 0;
+      const attachedUrlsConsistent = Array.isArray(attachedImages)
+        ? attachedImages.every(
+            (img) =>
+              img &&
+              typeof img.secureUrl === 'string' &&
+              Array.isArray(targetImgs) &&
+              targetImgs.includes(img.secureUrl)
+          )
+        : true;
+      if (attachedCount < 1 || !hasValidImgs || !attachedUrlsConsistent) {
+        return {
+          ok: false,
+          status: 400,
+          message: 'At least one saved product photograph is required for published products. Upload and save an image or unpublish to Draft first.',
+        };
+      }
+    } else if (!hasValidImgs) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'At least one valid product photograph is required for published products. Add an image or unpublish to Draft first.',
+      };
+    }
+
+    const variants = Array.isArray(nextState.variants)
+      ? nextState.variants
+      : Array.isArray(product.variants)
+        ? product.variants
+        : [];
+    if (variants.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'At least one valid variant is required for published products.',
+      };
+    }
+
+    for (const v of variants) {
+      const pRes = validatePrice(v.price, { allowZero: false });
+      if (!pRes.ok) {
+        return { ok: false, status: 400, message: `All variants must have valid pricing: ${pRes.message}` };
+      }
+      if (typeof v.sku !== 'string' || !v.sku.trim()) {
+        return { ok: false, status: 400, message: 'All variants must have a valid SKU before publishing.' };
+      }
+    }
+
+    const enabledVariants = variants.filter((v) => v.isActive !== false);
+    const enabledPhysicalStock = enabledVariants.reduce(
+      (sum, v) => sum + Number(v.stock || 0),
+      0
+    );
+    const heldMap =
+      nextState.heldQtyByVariantId instanceof Map ? nextState.heldQtyByVariantId : new Map();
+    const hasPositiveAvailable = enabledVariants.some((v) => {
+      const held = v.id ? heldMap.get(v.id) || 0 : 0;
+      return Number(v.stock || 0) - held > 0;
+    });
+
+    if (explicitStatus === 'ACTIVE') {
+      if (product.status === 'DRAFT' && !hasPositiveAvailable) {
+        return {
+          ok: false,
+          status: 400,
+          message: 'Cannot publish product: at least one enabled variant must have positive available inventory.',
+        };
+      }
+      if (enabledPhysicalStock <= 0) {
+        return {
+          ok: false,
+          status: 409,
+          message: 'Cannot set product status to Active while all enabled variants have zero physical stock.',
+        };
+      }
+    }
+
+    if (explicitStatus === 'OUT_OF_STOCK' && enabledPhysicalStock > 0) {
+      return {
+        ok: false,
+        status: 409,
+        message: 'Cannot set product status to Out of Stock while enabled variants have physical stock.',
+      };
+    }
+
     return { ok: true };
   }
 
@@ -651,6 +797,14 @@ function validatePublishEligibility(product, nextState = {}) {
       ok: false,
       status: 400,
       message: 'Cannot activate an item with 0 stock unless it is a Pre-order.',
+    };
+  }
+
+  if (explicitStatus === 'OUT_OF_STOCK' && Number(targetStock) > 0 && !targetIsPre) {
+    return {
+      ok: false,
+      status: 409,
+      message: 'Cannot set product status to Out of Stock while stock is greater than zero.',
     };
   }
 
@@ -951,10 +1105,6 @@ function validateUpdateVariantManagedProductPayload(rawBody, existingProduct) {
     if (typeof body.status !== 'string' || !PRODUCT_STATUSES.includes(body.status)) {
       return { ok: false, status: 400, message: `Invalid product status "${body.status}".` };
     }
-    const pubCheck = validatePublishEligibility(existingProduct, { status: body.status });
-    if (!pubCheck.ok) {
-      return { ok: false, status: pubCheck.status, message: pubCheck.message };
-    }
     parentUpdates.status = body.status;
   }
 
@@ -1224,6 +1374,7 @@ function validateUpdateLegacyProductPayload(rawBody, existingProduct) {
 
   const pubCheck = validatePublishEligibility(existingProduct, {
     status: updates.status,
+    explicitStatus: updates.status,
     pStock: updates.pStock,
     isPre: updates.isPre,
   });

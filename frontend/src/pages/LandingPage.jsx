@@ -61,9 +61,11 @@ export default function LandingPage() {
   useEffect(() => {
     axios.get(`${backendUrl}/products`)
       .then(res => {
-        // Filter active items and reverse so newest arrivals sit first
-        const activeOnly = res.data.filter(item => item.status === 'ACTIVE');
-        setProducts(activeOnly);
+        // Keep published products in server sort order (ACTIVE first, OUT_OF_STOCK at the bottom)
+        const publishedProducts = (Array.isArray(res.data) ? res.data : []).filter(
+          (item) => item && (item.status === 'ACTIVE' || item.status === 'OUT_OF_STOCK')
+        );
+        setProducts(publishedProducts);
       })
       .catch(err => console.error("Product fetch error:", err))
       .finally(() => setLoadingProducts(false));

@@ -138,15 +138,27 @@ function formatOrderStatusDto(order, { includeItems = true } = {}) {
     const extRefunded =
       primaryResolution?.status === 'EXTERNALLY_REFUNDED' ||
       order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED;
+    const isPartiallyRefunded = primaryResolution?.status === 'PARTIALLY_REFUNDED';
+    const requiredAmountPaise = primaryResolution?.amountPaise ?? priceStringToPaise(order.amount);
+    const refundedAmountPaise = primaryResolution?.refundedAmountPaise ?? 0;
+    const outstandingAmountPaise = Math.max(0, requiredAmountPaise - refundedAmountPaise);
     manualResolution = {
       required: order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
       status: primaryResolution?.status || (extRefunded ? 'EXTERNALLY_REFUNDED' : 'OPEN'),
       reasonCode: primaryResolution?.reason || null,
       externalRefundVerified: extRefunded,
-      externalRefundId: extRefunded ? primaryResolution?.externalRefundId || null : null,
+      partiallyRefunded: isPartiallyRefunded,
+      requiredAmountPaise,
+      refundedAmountPaise,
+      outstandingAmountPaise,
+      externalRefundId: extRefunded || isPartiallyRefunded ? primaryResolution?.externalRefundId || null : null,
       userMessage: extRefunded
         ? 'An external refund has been verified for this payment.'
-        : 'Payment received; order requires manual assistance. Please contact customer support for resolution.',
+        : isPartiallyRefunded
+          ? 'A partial external refund has been recorded; the remaining balance still requires manual assistance.'
+          : order.status === 'CANCELLED'
+            ? 'Order cancelled; captured payment requires manual external refund.'
+            : 'Payment received; order requires manual assistance. Please contact customer support for resolution.',
     };
   }
 
@@ -187,6 +199,7 @@ function buildCheckoutResponsePayload(order, publicConfig) {
     orderId: order.id,
     rzpOrderId: order.rzpOrderId,
     amount: amountPaise,
+    amountPaise,
     subtotalPaise,
     shippingPaise,
     currency: order.currency || 'INR',
@@ -253,7 +266,7 @@ async function attachOrderItems(order, transaction) {
   return order;
 }
 
-async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFoundOnReconcile = false }) {
+async function ensureProviderOrderForLocalOrder({ orderId }) {
   const publicConfig = paymentService.getPublicPaymentConfig();
 
   // Claim or inspect provider order state under Order lock
@@ -420,6 +433,7 @@ async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFound
         }
         locked.providerOrderLeaseUntil = null;
         locked.providerOrderError = null;
+        locked.reconcilePendingCheck = false;
         await locked.save({ transaction });
         await attachOrderItems(locked, transaction);
         return locked;
@@ -439,28 +453,43 @@ async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFound
         };
       }
 
+      const dbNowAfterMatch = await getDatabaseNow();
+      if (
+        recovered.reservationExpiresAt &&
+        new Date(recovered.reservationExpiresAt).getTime() <= dbNowAfterMatch.getTime()
+      ) {
+        const authorized = payments.find((p) => p && p.status === 'authorized');
+        if (authorized) {
+          await paymentFinalizationService.recordAuthorizedPayment({
+            orderId: recovered.id,
+            paymentEntity: authorized,
+            source: PAYMENT_ATTEMPT_SOURCES.RECONCILIATION,
+          });
+          return buildCheckoutResponsePayload(await Order.findByPk(recovered.id), publicConfig);
+        }
+
+        await sequelize.transaction(async (transaction) => {
+          const locked = await Order.findByPk(recovered.id, {
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+          });
+          if (locked && locked.status === 'PENDING') {
+            await expireOrderReservations({ orderId: locked.id, onlyIfExpired: true, transaction });
+            locked.paymentState = PAYMENT_STATES.EXPIRED;
+            locked.expiredAt = dbNowAfterMatch;
+            await locked.save({ transaction });
+          }
+        });
+        const err = new AppError(409, 'Checkout reservation has expired. Please initiate a new checkout.');
+        err.extra = { orderId: recovered.id, paymentState: PAYMENT_STATES.EXPIRED };
+        throw err;
+      }
+
       return buildCheckoutResponsePayload(recovered, publicConfig);
     }
 
-    if (!allowCreateIfNotFoundOnReconcile) {
-      await Order.update(
-        { providerOrderLeaseUntil: null },
-        { where: { id: targetOrder.id } }
-      );
-      const err = new AppError(
-        503,
-        'Previous payment order status is uncertain and was not found on lookup. Call recovery endpoint to re-check or retry.'
-      );
-      err.extra = {
-        orderId: targetOrder.id,
-        paymentState: PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN,
-        recoverable: true,
-        reservationExpiresAt: targetOrder.reservationExpiresAt,
-      };
-      throw err;
-    }
-
-    // Explicit recovery when Razorpay lookup conclusively returned 0 orders for receipt
+    // Never issue a second Razorpay orders.create call after an uncertain previous attempt
+    // merely because receipt lookup returned 0 results (Razorpay Test Mode exhibits search indexing lag).
     const dbNow = await getDatabaseNow();
     if (
       targetOrder.reservationExpiresAt &&
@@ -476,20 +505,38 @@ async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFound
           locked.paymentState = PAYMENT_STATES.EXPIRED;
           locked.expiredAt = dbNow;
           locked.providerOrderLeaseUntil = null;
+          locked.reconcilePendingCheck = true;
           await locked.save({ transaction });
         }
       });
-      const err = new AppError(409, 'Checkout reservation has expired. Please initiate a new checkout.');
+      const err = new AppError(
+        409,
+        'Checkout reservation has expired before gateway order confirmation. Please initiate a new checkout.'
+      );
       err.extra = { orderId: targetOrder.id, paymentState: PAYMENT_STATES.EXPIRED };
       throw err;
     }
 
     await Order.update(
       {
-        providerOrderAttempts: Number(targetOrder.providerOrderAttempts || 0) + 1,
+        paymentState: PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN,
+        providerOrderLeaseUntil: null,
+        reconcilePendingCheck: true,
       },
       { where: { id: targetOrder.id } }
     );
+    const err = new AppError(
+      503,
+      'Unable to confirm whether the previous Razorpay order was created yet. To prevent duplicate orders or charges, no new gateway order was created. Please retry recovery shortly or wait for your hold to expire.'
+    );
+    err.extra = {
+      orderId: targetOrder.id,
+      paymentState: PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN,
+      recoverable: true,
+      providerOrderUnconfirmed: true,
+      reservationExpiresAt: targetOrder.reservationExpiresAt,
+    };
+    throw err;
   }
 
   // Create Razorpay order outside database locks
@@ -525,7 +572,11 @@ async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFound
   } catch (createErr) {
     const sanitized = paymentService.sanitizePaymentProviderError(createErr);
 
-    if (createErr?.isDefinitiveClientError) {
+    const isConfirmedPreCreationFailure =
+      Boolean(createErr?.isDefinitiveClientError) ||
+      (Boolean(createErr?.isAppError) && createErr.status >= 400 && createErr.status < 500);
+
+    if (isConfirmedPreCreationFailure) {
       // Provider definitively rejected order creation (4xx before creating order) -> release reservations immediately
       await sequelize.transaction(async (transaction) => {
         const locked = await Order.findByPk(targetOrder.id, {
@@ -558,6 +609,7 @@ async function ensureProviderOrderForLocalOrder({ orderId, allowCreateIfNotFound
         paymentState: PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN,
         providerOrderLeaseUntil: null,
         providerOrderError: sanitized,
+        reconcilePendingCheck: true,
       },
       { where: { id: targetOrder.id, paymentState: [PAYMENT_STATES.INITIATED, PAYMENT_STATES.PROVIDER_ORDER_UNCERTAIN] } }
     );
@@ -948,13 +1000,11 @@ async function initiateCheckout({ user, rawBody }) {
 
     return await ensureProviderOrderForLocalOrder({
       orderId: existing.id,
-      allowCreateIfNotFoundOnReconcile: false,
     });
   }
 
   return await ensureProviderOrderForLocalOrder({
     orderId: tx1Result.order.id,
-    allowCreateIfNotFoundOnReconcile: false,
   });
 }
 
@@ -971,7 +1021,6 @@ async function recoverCheckout({ orderId, userId }) {
   }
   return await ensureProviderOrderForLocalOrder({
     orderId: order.id,
-    allowCreateIfNotFoundOnReconcile: true,
   });
 }
 
@@ -1225,7 +1274,6 @@ async function syncAndReturnOrderResult(orderId, userId, { sync = false } = {}) 
       try {
         await ensureProviderOrderForLocalOrder({
           orderId: order.id,
-          allowCreateIfNotFoundOnReconcile: false,
         });
       } catch {
         // Keep current persisted state if provider still unreachable

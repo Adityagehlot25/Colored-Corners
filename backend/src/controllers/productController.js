@@ -59,7 +59,8 @@ exports.getSellerInventory = async (req, res) => {
       ],
     });
 
-    return res.status(200).json(products);
+    const enriched = await productService.attachSellerAvailabilityMetrics(products);
+    return res.status(200).json(enriched);
   } catch (error) {
     console.error('Seller Inventory Fetch Error:', error);
     return res.status(500).json({ message: 'Failed to fetch inventory.' });

@@ -21,12 +21,14 @@ const {
 } = require('../constants/mediaConstants');
 const { RESERVATION_STATES } = require('../constants/commerceConstants');
 const { safelyDeletePendingImages } = require('./mediaService');
+const { getHeldReservedQuantityMap } = require('./inventoryReservationService');
 const {
   isValidUuid,
   validateVariantAttributeConsistency,
   validateCreateProductPayload,
   validateUpdateVariantManagedProductPayload,
   validateUpdateLegacyProductPayload,
+  validatePublishEligibility,
 } = require('../validators/productValidator');
 const {
   generateParentReferenceSku,
@@ -35,7 +37,7 @@ const {
   generateVariantSku,
 } = require('../utils/skuGenerator');
 const { AppError } = require('../utils/appError');
-const { computeDerivedParentMetrics } = require('../utils/productMetrics');
+const { computeDerivedParentMetrics, deriveProductLifecycleStatus } = require('../utils/productMetrics');
 
 const MAX_AUTO_SKU_RETRIES = 5;
 
@@ -137,6 +139,65 @@ async function ensureSkusNotInUseAcrossTables(skus, { transaction, excludeVarian
   }
 }
 
+async function attachSellerAvailabilityMetrics(productsInput) {
+  const isSingle = !Array.isArray(productsInput);
+  const products = isSingle ? (productsInput ? [productsInput] : []) : productsInput;
+  if (products.length === 0) return isSingle ? null : [];
+
+  const legacyProductIds = [];
+  const variantIds = [];
+
+  for (const product of products) {
+    if (!product) continue;
+    if (product.inventoryMode === INVENTORY_MODES.LEGACY) {
+      legacyProductIds.push(product.id);
+    } else if (Array.isArray(product.variants)) {
+      for (const variant of product.variants) {
+        if (variant && variant.id) {
+          variantIds.push(variant.id);
+        }
+      }
+    }
+  }
+
+  const heldMap = await getHeldReservedQuantityMap({ legacyProductIds, variantIds });
+
+  for (const product of products) {
+    if (!product) continue;
+    if (product.inventoryMode === INVENTORY_MODES.LEGACY) {
+      const physicalStock = Number(product.pStock || 0);
+      const reservedStock = heldMap.byLegacyProductId.get(product.id) || 0;
+      const availableStock = Math.max(0, physicalStock - reservedStock);
+      product.setDataValue('physicalStock', physicalStock);
+      product.setDataValue('reservedStock', reservedStock);
+      product.setDataValue('availableStock', availableStock);
+    } else {
+      const variants = Array.isArray(product.variants) ? product.variants : [];
+      let totalReservedEnabled = 0;
+      let totalAvailableEnabled = 0;
+      for (const variant of variants) {
+        const vPhysical = Number(variant.stock || 0);
+        const vReserved = heldMap.byVariantId.get(variant.id) || 0;
+        const vAvailable = Math.max(0, vPhysical - vReserved);
+        if (typeof variant.setDataValue === 'function') {
+          variant.setDataValue('physicalStock', vPhysical);
+          variant.setDataValue('reservedStock', vReserved);
+          variant.setDataValue('availableStock', vAvailable);
+        }
+        if (variant.isActive !== false) {
+          totalReservedEnabled += vReserved;
+          totalAvailableEnabled += vAvailable;
+        }
+      }
+      product.setDataValue('physicalStock', Number(product.pStock || 0));
+      product.setDataValue('reservedStock', totalReservedEnabled);
+      product.setDataValue('availableStock', totalAvailableEnabled);
+    }
+  }
+
+  return isSingle ? products[0] : products;
+}
+
 async function getSellerProductById({ productId, sellerId }) {
   if (!isValidUuid(productId)) {
     throw new AppError(400, 'Invalid product ID format.');
@@ -169,7 +230,7 @@ async function getSellerProductById({ productId, sellerId }) {
     throw new AppError(404, 'Product not found or unauthorized.');
   }
 
-  return product;
+  return attachSellerAvailabilityMetrics(product);
 }
 
 async function reconcileProductImagesInTransaction({
@@ -784,7 +845,6 @@ async function updateManagedProduct({
       }
       if (parentUpdates.isFinalSale !== undefined) product.isFinalSale = parentUpdates.isFinalSale;
       if (parentUpdates.isPre !== undefined) product.isPre = parentUpdates.isPre;
-      if (parentUpdates.status !== undefined) product.status = parentUpdates.status;
 
       let detachedImageIds = [];
       let attachedImages =
@@ -803,6 +863,50 @@ async function updateManagedProduct({
         attachedImages = imgResult.attachedImages || [];
       }
 
+      const finalVariants = [
+        ...existingVariants.filter((v) => !removeSet.has(v.id)),
+        ...insertedVariants,
+      ];
+
+      const attachedImagesInTx =
+        attachedImages !== null
+          ? attachedImages
+          : product.imageMode === IMAGE_MODES.MANAGED
+            ? await ProductImage.findAll({
+                where: { productId: product.id, state: IMAGE_STATES.ATTACHED },
+                order: [['sortOrder', 'ASC'], ['id', 'ASC']],
+                transaction,
+              })
+            : [];
+
+      const requestedStatus = parentUpdates.status;
+      const nextStatus = deriveProductLifecycleStatus({
+        currentStatus: product.status,
+        requestedStatus,
+        inventoryMode: INVENTORY_MODES.VARIANT,
+        variants: finalVariants,
+      });
+
+      const pubCheck = validatePublishEligibility(product, {
+        status: nextStatus,
+        explicitStatus: requestedStatus,
+        name: product.name,
+        desc: product.desc,
+        category: product.category,
+        imgs: product.imgs,
+        imageMode: product.imageMode,
+        attachedImages: attachedImagesInTx,
+        attachedImageCount: attachedImagesInTx.length,
+        variants: finalVariants,
+        heldQtyByVariantId,
+      });
+
+      if (!pubCheck.ok) {
+        await transaction.rollback();
+        throw new AppError(pubCheck.status, pubCheck.message);
+      }
+
+      product.status = nextStatus;
       product.price = derived.price;
       product.pStock = derived.pStock;
       product.changed('updatedAt', true);
@@ -889,13 +993,20 @@ async function updateManagedProduct({
       if (updates.price !== undefined) product.price = updates.price;
       if (updates.pStock !== undefined) product.pStock = updates.pStock;
       if (updates.category !== undefined) product.category = updates.category;
-      if (updates.status !== undefined) product.status = updates.status;
       if (updates.isPre !== undefined) product.isPre = updates.isPre;
       if (updates.isFinalSale !== undefined) product.isFinalSale = updates.isFinalSale;
       if (updates.imgs !== undefined) product.imgs = updates.imgs;
       if (updates.facetsPatch !== undefined) {
         product.facets = mergeFacetsSafely(product.facets, updates.facetsPatch);
       }
+
+      product.status = deriveProductLifecycleStatus({
+        currentStatus: product.status,
+        requestedStatus: updates.status,
+        inventoryMode: INVENTORY_MODES.LEGACY,
+        pStock: product.pStock,
+        isPre: product.isPre,
+      });
 
       let legacyDetachedImageIds = [];
       let legacyAttachedImages =
@@ -1088,6 +1199,7 @@ module.exports = {
   AppError,
   computeDerivedParentMetrics,
   mergeFacetsSafely,
+  attachSellerAvailabilityMetrics,
   getSellerProductById,
   createManagedProduct,
   updateManagedProduct,
