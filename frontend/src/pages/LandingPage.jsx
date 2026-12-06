@@ -1,10 +1,16 @@
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { BasketIcon, QuestionMark, TestimonialIcon } from '../components/icons';
 import { ProductCard, TestimonialCard } from '../components/common';
+import { PLACEHOLDER_TESTIMONIALS } from '../data/testimonials';
+import {
+  COLLECTION_SECTION_COPY,
+  deriveCollectionViewState,
+  filterPublishedCollectionProducts,
+} from '../utils/collectionSection';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -50,66 +56,108 @@ const CategoryCard = ({ title, imageSrc, categoryParam }) => {
 };
 
 export default function LandingPage() {
-  const [products, setProducts] = useState([]);
-  const [loadingProducts, setLoadingProducts] = useState(true);
+  const [collectionState, setCollectionState] = useState({
+    status: 'loading',
+    products: [],
+    error: '',
+  });
   const [scrollState, setScrollState] = useState({
     isAtStart: true,
-    isAtEnd: false,
+    isAtEnd: true,
     activeIndex: 0,
+    hasOverflow: false,
   });
 
-  useEffect(() => {
-    axios.get(`${backendUrl}/products`)
-      .then(res => {
-        // Keep published products in server sort order (ACTIVE first, OUT_OF_STOCK at the bottom)
-        const publishedProducts = (Array.isArray(res.data) ? res.data : []).filter(
-          (item) => item && (item.status === 'ACTIVE' || item.status === 'OUT_OF_STOCK')
-        );
-        setProducts(publishedProducts);
+  const fetchSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
+  const carouselRef = useRef(null);
+
+  const executeCollectionFetch = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++fetchSeqRef.current;
+
+    axios
+      .get(`${backendUrl}/products`, { signal: controller.signal })
+      .then((res) => {
+        if (requestId !== fetchSeqRef.current) return;
+        const publishedProducts = filterPublishedCollectionProducts(res.data);
+        setCollectionState({
+          status: publishedProducts.length > 0 ? 'ready' : 'empty',
+          products: publishedProducts,
+          error: '',
+        });
       })
-      .catch(err => console.error("Product fetch error:", err))
-      .finally(() => setLoadingProducts(false));
+      .catch((err) => {
+        if (axios.isCancel?.(err) || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
+          return;
+        }
+        if (requestId !== fetchSeqRef.current) return;
+        console.error('Product fetch error:', err);
+        setCollectionState({
+          status: 'error',
+          products: [],
+          error: COLLECTION_SECTION_COPY.errorMessage,
+        });
+      });
   }, []);
 
-  // 🏷️ Ref for Native Carousel Scrolling
-  const carouselRef = useRef(null);
+  useEffect(() => {
+    executeCollectionFetch();
+    return () => {
+      fetchSeqRef.current += 1;
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
+  }, [executeCollectionFetch]);
+
+  const handleRetryCollection = () => {
+    setCollectionState({
+      status: 'loading',
+      products: [],
+      error: '',
+    });
+    executeCollectionFetch();
+  };
 
   // 🎨 Secondary Palette Mapping
   const secondaryColors = ['#E4ACB2', '#EABCA8', '#FAEDCD', '#CCD5AE', '#99BAB9'];
+  const products = collectionState.products;
 
-  // 🛍️ Mock Bestseller Products
-  const bestsellersMock = [
-    { id: 'bs_1', name: 'Cactus Painted Coffee Mug', price: '250', originalPrice: '790', image: '/CupsStacked.jpg' },
-    { id: 'bs_2', name: 'Floral Hand-Block Bedsheet', price: '1450', originalPrice: '2200', image: '/BeddingsThumbnail.jpg' },
-    { id: 'bs_3', name: 'Hand-Stitched Jute Tote Bag', price: '650', originalPrice: '990', image: '/BagsNPouchesThumbnail.jpg' },
-    { id: 'bs_4', name: 'Artisan Block-Print Fabric Set', price: '850', originalPrice: '1200', image: '/PrintingBedsheet.png' },
-    { id: 'bs_5', name: 'Terracotta Ceramic Table Bowl', price: '450', originalPrice: '700', image: '/TablewareThumbnail.jpg' },
-    { id: 'bs_6', name: 'Pastel Daisy Ceramic Mug', price: '280', originalPrice: '550', image: '/CupsStacked.jpg' },
-  ];
-
-  const displayProducts = products.length > 0 ? products : bestsellersMock;
-
-  const updateScrollState = () => {
+  const updateScrollState = useCallback(() => {
     if (!carouselRef.current) return;
     const { scrollLeft, scrollWidth, clientWidth } = carouselRef.current;
     const maxScroll = scrollWidth - clientWidth;
+    const hasOverflow = maxScroll > 4;
     const isAtStart = scrollLeft <= 4;
-    const isAtEnd = maxScroll <= 4 || scrollLeft >= maxScroll - 4;
+    const isAtEnd = !hasOverflow || scrollLeft >= maxScroll - 4;
 
-    const total = displayProducts.length;
-    const activeIndex = maxScroll > 0
+    const total = products.length;
+    const activeIndex = maxScroll > 0 && total > 1
       ? Math.min(total - 1, Math.max(0, Math.round((scrollLeft / maxScroll) * (total - 1))))
       : 0;
 
-    setScrollState({ isAtStart, isAtEnd, activeIndex });
-  };
+    setScrollState({ isAtStart, isAtEnd, activeIndex, hasOverflow });
+  }, [products.length]);
 
   useEffect(() => {
-    updateScrollState();
-    const handleResize = () => updateScrollState();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [displayProducts.length]);
+    const rafId = requestAnimationFrame(() => updateScrollState());
+    window.addEventListener('resize', updateScrollState);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', updateScrollState);
+    };
+  }, [updateScrollState]);
+
+  const collectionView = deriveCollectionViewState({
+    status: collectionState.status,
+    products,
+    hasCarouselOverflow: scrollState.hasOverflow,
+  });
 
   const scrollCarousel = (direction) => {
     if (carouselRef.current) {
@@ -122,15 +170,6 @@ export default function LandingPage() {
       });
     }
   };
-
-  // 💬 Mock Testimonials
-  const testimonialsMock = [
-    { id: 't_1', quote: '“Really loved this brand and their cutesy products. Would buy more in future.”', name: 'Siddhanth Chauhan', location: 'Mumbai' },
-    { id: 't_2', quote: '“The hand-painted ceramic mugs feel so personal. Every morning coffee feels like a ritual now.”', name: 'Ananya Sharma', location: 'Bengaluru' },
-    { id: 't_3', quote: '“Super fast delivery and the cotton hand-block bedsheet is unbelievably soft. 10/10 recommendation!”', name: 'Rohan Mehta', location: 'New Delhi' },
-    { id: 't_4', quote: '“You can actually feel the artisan craftsmanship in the jute tote bag. It goes with every outfit I own.”', name: 'Priya Patel', location: 'Ahmedabad' },
-    { id: 't_5', quote: '“Customer service was super responsive when I needed custom gift wrapping for my sister’s wedding.”', name: 'Kavita Nair', location: 'Kochi' },
-  ];
 
   return (
     <div className="min-h-screen bg-[#FFF9EE] text-[#333] font-sans-inter selection:bg-[#5C5140] selection:text-white flex flex-col">
@@ -407,145 +446,180 @@ export default function LandingPage() {
       </div>
 
       {/* ========================================== */}
-      {/* 🌟 BESTSELLERS SECTION */}
+      {/* 🌟 EXPLORE OUR COLLECTION SECTION */}
       {/* ========================================== */}
 
-      <section className="max-w-[1240px] w-full mx-auto px-[16px] sm:px-[32px] lg:px-12 pt-[32px] pb-[32px] sm:pt-[40px] sm:pb-[40px] lg:pt-[50px] lg:pb-[50px] flex flex-col gap-[24px] sm:gap-[32px] lg:gap-[48px] relative">
+      {collectionView.shouldRenderSection && (
+        <section
+          aria-label={COLLECTION_SECTION_COPY.heading}
+          className="max-w-[1240px] w-full mx-auto px-[16px] sm:px-[32px] lg:px-12 pt-[32px] pb-[32px] sm:pt-[40px] sm:pb-[40px] lg:pt-[50px] lg:pb-[50px] flex flex-col gap-[24px] sm:gap-[32px] lg:gap-[48px] relative"
+        >
 
-        {/* --- CORE COMPONENT 1: TEXT CONTAINER (Strictly Centered 1:1 with Figma) --- */}
-        <div className="w-full flex flex-col items-center justify-center gap-[12px] sm:gap-[14px] text-center">
+          {/* --- CORE COMPONENT 1: TEXT CONTAINER --- */}
+          <div className="w-full flex flex-col items-center justify-center gap-[12px] sm:gap-[14px] text-center">
 
-          {/* Frame 1.1: Tag Pill */}
-          <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
-            <BasketIcon />
-            <span className="font-inter text-[14px] font-normal text-[#5C5140] leading-[16px] tracking-[-0.04em] whitespace-nowrap antialiased">
-              Bestsellers
-            </span>
+            {/* Frame 1.1: Tag Pill */}
+            <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
+              <BasketIcon />
+              <span className="font-inter text-[14px] font-normal text-[#5C5140] leading-[16px] tracking-[-0.04em] whitespace-nowrap antialiased">
+                {COLLECTION_SECTION_COPY.pillLabel}
+              </span>
+            </div>
+
+            {/* Frame 1.2: Headline + Subtext */}
+            <div className="flex flex-col gap-[10px] sm:gap-[12px] items-center text-center">
+              <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal text-[#222222] leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased">
+                {COLLECTION_SECTION_COPY.heading}
+              </h2>
+              <p className="font-inter text-[14px] sm:text-[16px] font-normal text-[#000000]/54 leading-[1.4] sm:leading-none tracking-[-0.03em] m-0 p-0 antialiased">
+                {COLLECTION_SECTION_COPY.subheading}
+              </p>
+            </div>
+
           </div>
 
-          {/* Frame 1.2: Headline + Subtext */}
-          <div className="flex flex-col gap-[10px] sm:gap-[12px] items-center text-center">
-            <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal text-[#222222] leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased">
-              Customer Favourites
-            </h2>
-            <p className="font-inter text-[14px] sm:text-[16px] font-normal text-[#000000]/54 leading-[1.4] sm:leading-none tracking-[-0.03em] m-0 p-0 antialiased">
-              The corners people keep coming back to.
-            </p>
-          </div>
-
-        </div>
-
-        {/* --- CORE COMPONENT 2: CONTAINED SLIDER TRACK WITH ARROWS --- */}
-        <div className="relative w-full">
-
-          {/* Left Navigation Arrow */}
-          <button
-            type="button"
-            onClick={() => scrollCarousel('left')}
-            disabled={scrollState.isAtStart}
-            aria-label="Previous Products"
-            className="absolute -left-2 sm:-left-5 lg:-left-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M15 18l-6-6 6-6" />
-            </svg>
-          </button>
-
-          {/* Right Navigation Arrow */}
-          <button
-            type="button"
-            onClick={() => scrollCarousel('right')}
-            disabled={scrollState.isAtEnd}
-            aria-label="Next Products"
-            className="absolute -right-2 sm:-right-5 lg:-right-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M9 18l6-6-6-6" />
-            </svg>
-          </button>
-
-          {/* Scrollable Track */}
-          <div
-            ref={carouselRef}
-            onScroll={updateScrollState}
-            className="w-full flex gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory py-2 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]"
-          >
-            {loadingProducts ? (
-              [...Array(3)].map((_, i) => (
-                <div
-                  key={i}
-                  className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+          {collectionView.showError ? (
+            <div
+              role="alert"
+              className="mx-auto w-full max-w-[520px] rounded-[16px] border border-[#DBD0BC] bg-[#FAF4E8] px-6 py-6 text-center shadow-2xs"
+            >
+              <p className="font-inter text-[15px] text-[#3A332B] leading-[1.5] m-0">
+                {collectionState.error || COLLECTION_SECTION_COPY.errorMessage}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleRetryCollection}
+                  className="inline-flex items-center justify-center h-[42px] px-6 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] hover:bg-[#3A332B] font-inter font-medium text-[14px] transition-colors cursor-pointer"
                 >
-                  <div className="w-[300px] h-[463px] rounded-[12px] bg-[#DBD0BC]/20 animate-pulse flex flex-col gap-4 p-2">
-                    <div className="w-full h-[300px] bg-[#DBD0BC]/40 rounded-[12px]" />
-                    <div className="h-5 bg-[#DBD0BC]/40 rounded w-3/4" />
-                    <div className="h-5 bg-[#DBD0BC]/30 rounded w-1/4" />
-                    <div className="h-[51px] bg-[#DBD0BC]/40 rounded-[12px] mt-auto" />
-                  </div>
-                </div>
-              ))
-            ) : displayProducts.length === 0 ? (
-              <div className="w-full py-12 text-center text-[#5C5140]/60 font-serif-instrument text-xl italic">
-                Our artisans are currently restocking the shelves...
+                  {COLLECTION_SECTION_COPY.retryLabel}
+                </button>
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center justify-center h-[42px] px-6 rounded-[10px] border border-[#5C5140]/30 text-[#5C5140] hover:bg-[#DBD0BC]/40 font-inter font-medium text-[14px] transition-colors"
+                >
+                  Browse Catalogue
+                </Link>
               </div>
-            ) : (
-              displayProducts.map((item) => (
+            </div>
+          ) : (
+            <>
+              {/* --- CORE COMPONENT 2: CONTAINED SLIDER TRACK WITH ARROWS --- */}
+              <div className="relative w-full">
+
+                {collectionView.showCarouselControls && (
+                  <>
+                    {/* Left Navigation Arrow */}
+                    <button
+                      type="button"
+                      onClick={() => scrollCarousel('left')}
+                      disabled={scrollState.isAtStart}
+                      aria-label="Previous Products"
+                      className="absolute -left-2 sm:-left-5 lg:-left-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M15 18l-6-6 6-6" />
+                      </svg>
+                    </button>
+
+                    {/* Right Navigation Arrow */}
+                    <button
+                      type="button"
+                      onClick={() => scrollCarousel('right')}
+                      disabled={scrollState.isAtEnd}
+                      aria-label="Next Products"
+                      className="absolute -right-2 sm:-right-5 lg:-right-6 top-1/2 -translate-y-1/2 z-20 w-11 h-11 rounded-full border border-[#5C5140]/30 bg-[#FFF9EE] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] transition-all flex items-center justify-center shadow-sm cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:bg-[#FFF9EE] disabled:hover:text-[#5C5140]"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M9 18l6-6-6-6" />
+                      </svg>
+                    </button>
+                  </>
+                )}
+
+                {/* Scrollable Track */}
                 <div
-                  key={item.id || item._id}
-                  className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+                  ref={carouselRef}
+                  onScroll={updateScrollState}
+                  className={`w-full flex gap-6 overflow-x-auto scroll-smooth snap-x snap-mandatory py-2 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none] ${
+                    collectionView.centerStaticGrid ? 'justify-center' : ''
+                  }`}
                 >
-                  <ProductCard
-                    product={item}
-                    id={item.id || item._id}
-                    name={item.name}
-                    price={item.price}
-                    originalPrice={item.originalPrice || item.mrp}
-                    image={item.imgs?.[0] || item.image}
-                  />
+                  {collectionView.showSkeletons ? (
+                    [...Array(3)].map((_, i) => (
+                      <div
+                        key={i}
+                        className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+                      >
+                        <div className="w-[300px] h-[463px] rounded-[12px] bg-[#DBD0BC]/20 animate-pulse flex flex-col gap-4 p-2">
+                          <div className="w-full h-[300px] bg-[#DBD0BC]/40 rounded-[12px]" />
+                          <div className="h-5 bg-[#DBD0BC]/40 rounded w-3/4" />
+                          <div className="h-5 bg-[#DBD0BC]/30 rounded w-1/4" />
+                          <div className="h-[51px] bg-[#DBD0BC]/40 rounded-[12px] mt-auto" />
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    products.map((item) => (
+                      <div
+                        key={item.id || item._id}
+                        className="w-full sm:w-[calc((100%-24px)/2)] lg:w-[calc((100%-48px)/3)] shrink-0 snap-start flex justify-center"
+                      >
+                        <ProductCard
+                          product={item}
+                          id={item.id || item._id}
+                          name={item.name}
+                          price={item.price}
+                          originalPrice={item.originalPrice || item.mrp}
+                          image={item.imgs?.[0] || item.image}
+                        />
+                      </div>
+                    ))
+                  )}
                 </div>
-              ))
-            )}
-          </div>
 
-        </div>
+              </div>
 
-        {/* --- 3. PAGINATION DOTS INDICATOR --- */}
-        {displayProducts.length > 1 && (
-          <div className="flex items-center justify-center gap-2 mt-2">
-            {displayProducts.map((_, i) => (
-              <button
-                key={i}
-                type="button"
-                onClick={() => {
-                  if (carouselRef.current) {
-                    const children = carouselRef.current.children;
-                    if (children[i]) {
-                      children[i].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
-                    }
-                  }
-                }}
-                aria-label={`Go to item ${i + 1}`}
-                className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
-                  scrollState.activeIndex === i
-                    ? 'w-6 bg-[#5C5140]'
-                    : 'w-2 bg-[#5C5140]/25 hover:bg-[#5C5140]/50'
-                }`}
-              />
-            ))}
-          </div>
-        )}
+              {/* --- 3. PAGINATION DOTS INDICATOR --- */}
+              {collectionView.showCarouselControls && (
+                <div className="flex items-center justify-center gap-2 mt-2">
+                  {products.map((item, i) => (
+                    <button
+                      key={item.id || item._id || i}
+                      type="button"
+                      onClick={() => {
+                        if (carouselRef.current) {
+                          const children = carouselRef.current.children;
+                          if (children[i]) {
+                            children[i].scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'start' });
+                          }
+                        }
+                      }}
+                      aria-label={`Go to item ${i + 1}`}
+                      className={`h-2 rounded-full transition-all duration-300 cursor-pointer ${
+                        scrollState.activeIndex === i
+                          ? 'w-6 bg-[#5C5140]'
+                          : 'w-2 bg-[#5C5140]/25 hover:bg-[#5C5140]/50'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
 
-        {/* --- 4. "VIEW ALL PRODUCTS" CTA --- */}
-        <div className="flex justify-center mt-2">
-          <Link
-            to="/dashboard"
-            className="inline-flex items-center justify-center h-[46px] px-8 rounded-full border border-[#5C5140] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] font-inter font-medium text-[15px] transition-all duration-200 active:scale-95 shadow-xs"
-          >
-            View All Products →
-          </Link>
-        </div>
+              {/* --- 4. "VIEW ALL PRODUCTS" CTA --- */}
+              <div className="flex justify-center mt-2">
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center justify-center h-[46px] px-8 rounded-full border border-[#5C5140] text-[#5C5140] hover:bg-[#5C5140] hover:text-[#FFF9EE] font-inter font-medium text-[15px] transition-all duration-200 active:scale-95 shadow-xs"
+                >
+                  View All Products →
+                </Link>
+              </div>
+            </>
+          )}
 
-      </section>
+        </section>
+      )}
 
 
       {/* ========================================== */}
@@ -557,7 +631,7 @@ export default function LandingPage() {
         {/* --- CORE COMPONENT 1: HEADLINE + TAG --- */}
         <div className="mx-auto w-full max-w-[1440px] px-[16px] sm:px-[32px] lg:px-[64px] flex flex-col items-center justify-center gap-[12px] sm:gap-[14px]">
 
-          {/* Frame 1.1: Tag Pill (Exact 1:1 match with Bestsellers tag) */}
+          {/* Frame 1.1: Tag Pill */}
           <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
             <TestimonialIcon />
             <span className="font-inter text-[14px] font-normal text-[#5C5140] leading-[16px] tracking-[-0.04em] whitespace-nowrap antialiased">
@@ -578,7 +652,7 @@ export default function LandingPage() {
 
           {/* Infinite Marquee Track (Duplicates array twice for seamless looping) */}
           <div className="animate-marquee flex flex-row gap-[20px] px-[10px]">
-            {[...testimonialsMock, ...testimonialsMock].map((item, index) => {
+            {[...PLACEHOLDER_TESTIMONIALS, ...PLACEHOLDER_TESTIMONIALS].map((item, index) => {
               // Automatically loops through your 5 secondary colors
               const cardColor = secondaryColors[index % secondaryColors.length];
 

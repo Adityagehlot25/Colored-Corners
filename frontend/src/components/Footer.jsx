@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { BrandIdentity } from './icons';
 
 export default function Footer() {
   return (
@@ -104,13 +105,16 @@ export default function Footer() {
             </div>
           </div>
 
-          {/* Center Reserved Region: Bleeding Logo (top vine/flower bleeds into cream above; wordmark sits flush at bottom) */}
+          {/* Center Reserved Region: Bleeding Logo (top vine/flower bleeds into cream above; wordmark sits on softly rounded cream pill) */}
           <div className="hidden lg:block relative w-[235px] xl:w-[270px] shrink-0 self-stretch pointer-events-none">
-            <div className="absolute left-0 right-0 -bottom-7 z-20 flex justify-center">
-              <img
-                src="/Logo.svg"
-                alt="Coloured Corners Brand Icon"
-                className="w-full h-auto object-contain select-none"
+            <div className="absolute left-0 right-0 -bottom-5 z-20 flex justify-center">
+              <BrandIdentity
+                variant="stacked"
+                tone="on-dark"
+                className="gap-1.5"
+                iconClassName="w-[215px] xl:w-[248px]"
+                wordmarkClassName="w-[186px] xl:w-[214px] h-auto"
+                wordmarkWrapperClassName="inline-flex items-center justify-center rounded-[10px] bg-[#FFF9EE] px-3.5 py-2 shadow-xs border border-[#E8E1D3]/40"
               />
             </div>
           </div>

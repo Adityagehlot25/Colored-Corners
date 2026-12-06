@@ -13,8 +13,8 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 - **Verification Date:** `2026-12-06`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `f2be2fd9ef409966781334df8d2af7c777c870ed`
-- **Local Working-Tree Scope:** Phase 4F Final Responsive Layout Correction (`frontend/src/pages/LandingPage.jsx`, `frontend/src/components/Navbar.jsx`, `frontend/tests/phase4fResponsiveLayout.test.js`, docs). Prior Phase 4A–4E commerce implementation is already committed on `ui/catalogue_product`.
+- **Baseline Commit:** `23c4a4c728343b87871e987196d32cdf01b15338`
+- **Local Working-Tree Scope:** Phase 4F Storefront & Brand Identity Cleanup (`frontend/public/brand/`, `frontend/src/data/testimonials.js`, `frontend/src/utils/collectionSection.js`, `frontend/src/components/icons/{BrandIdentity,BrandLogo,CompanyNameText,index}.*`, `frontend/src/components/{Navbar,Footer,seller/SellerLayout}.jsx`, `frontend/src/pages/LandingPage.jsx`, `frontend/tests/phase4fStorefrontAndBrand.test.js`, docs). Prior Phase 4A–4F responsive work is committed on `ui/catalogue_product`.
 - **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred Phase 4 post-launch scope and maintainability cleanups. Phases `4D` and `4E` complete/harden `CC-001`, `CC-005`, `CC-006`, `CC-007`, `CC-009`, `CC-011`, and `CC-022` locally, leaving owner manual review (`VARIANT_STOREFRONT_ENABLED` + live webhook secret setup if desired) and commercial launch blockers (`CC-043`, `CC-044`) ahead.
 
 ---
@@ -334,6 +334,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Remaining Mandatory Commercial Launch Prerequisites:**
   - **Tax / GST & Invoicing (`CC-043`):** Must be finalized and implemented before genuine commercial launch.
   - **Live Razorpay Activation (`CC-044`):** Live keys, merchant verification, and `CC-001`–`CC-006` release blockers must be verified before processing real customer payments.
+  - **Genuine Homepage Testimonials (`frontend/src/data/testimonials.js`):** Replace `PLACEHOLDER_TESTIMONIALS` with genuine, consented offline-interview feedback before commercial launch (never label interview participants as verified purchasers unless factually established).
+  - **Designer Editable Vector Brand Artwork (Deferred to Phase 6):** Dedicated dark-background and editable vector wordmark/logo artwork remains deferred to designer availability (`ADR-025`).
   - **Admin Cross-Seller Scope (`CC-024`) & Audit Logs (`CC-028`):** Confirm whether admins need cross-seller product override beyond centralized order fulfillment.
 
 ---

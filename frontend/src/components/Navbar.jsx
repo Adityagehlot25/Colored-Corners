@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
-import { SearchIcon, CompanyNameText, BrandLogo } from './icons';
+import { SearchIcon, BrandIdentity } from './icons';
 
 export default function Navbar() {
   const { cart, setIsCartOpen, resetSessionCart } = useCart();
@@ -128,10 +128,14 @@ export default function Navbar() {
           to="/"
           onClick={closeAccountMenu}
           aria-label="Coloured Corners Home"
-          className="flex items-center gap-2 sm:gap-3 group shrink-0 min-w-0"
+          className="flex items-center group shrink-0 min-w-0"
         >
-          <BrandLogo className="w-[34px] h-[38px] sm:w-[39px] sm:h-[43px] shrink-0 transition-transform duration-300 group-hover:scale-105" />
-          <CompanyNameText className="hidden min-[360px]:block w-[116px] min-[390px]:w-[144px] min-[430px]:w-[168px] sm:w-[191px] h-auto shrink-0" />
+          <BrandIdentity
+            variant="compact"
+            decorative
+            iconClassName="w-[34px] h-[38px] sm:w-[39px] sm:h-[43px] transition-transform duration-300 group-hover:scale-105"
+            wordmarkClassName="hidden min-[360px]:block w-[112px] min-[390px]:w-[140px] min-[430px]:w-[162px] sm:w-[174px] h-auto"
+          />
         </Link>
 
         {/* --- NAV LINKS & ACTIONS --- */}

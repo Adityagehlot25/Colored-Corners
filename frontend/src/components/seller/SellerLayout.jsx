@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { BrandLogo } from '../icons';
+import { BrandIdentity } from '../icons';
 import {
   classifySellerApiError,
   fetchSellerInventory,
@@ -29,17 +29,18 @@ function SellerSidebarContent({
           <Link
             to="/"
             onClick={(e) => handleNavClick(e, '/')}
-            className="flex items-center gap-3 group min-w-0"
+            className="flex items-center group min-w-0"
           >
-            <BrandLogo className="w-9 h-10 shrink-0 transition-transform duration-200 group-hover:scale-105" />
-            <div className="min-w-0">
-              <span className="block font-instrument text-2xl leading-none text-[#3A332B] truncate">
-                Coloured Corners
-              </span>
-              <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-[#DBD0BC]/70 text-[#3A332B] font-inter text-[11px] font-semibold tracking-wide uppercase">
-                Seller Workspace
-              </span>
-            </div>
+            <BrandIdentity
+              variant="horizontal"
+              iconClassName="w-9 h-10 transition-transform duration-200 group-hover:scale-105"
+              wordmarkClassName="w-[152px] max-w-full h-auto"
+              subtitle={
+                <span className="inline-block mt-2 px-2 py-0.5 rounded-full bg-[#DBD0BC]/70 text-[#3A332B] font-inter text-[11px] font-semibold tracking-wide uppercase">
+                  Seller Workspace
+                </span>
+              }
+            />
           </Link>
           {onCloseMobile && (
             <button
@@ -671,17 +672,18 @@ export default function SellerLayout() {
         <Link
           to="/"
           onClick={(e) => handleGuardedLinkClick(e, '/')}
-          className="flex items-center gap-2.5 min-w-0"
+          className="flex items-center min-w-0"
         >
-          <BrandLogo className="w-8 h-9 shrink-0" />
-          <div className="min-w-0">
-            <span className="block font-instrument text-xl leading-none text-[#3A332B] truncate">
-              Coloured Corners
-            </span>
-            <span className="block font-inter text-[11px] font-semibold uppercase tracking-wider text-[#5C5140]">
-              Seller Workspace
-            </span>
-          </div>
+          <BrandIdentity
+            variant="compact"
+            iconClassName="w-8 h-9"
+            wordmarkClassName="w-[132px] sm:w-[156px] max-w-full h-auto"
+            subtitle={
+              <span className="block mt-1 font-inter text-[11px] font-semibold uppercase tracking-wider text-[#5C5140]">
+                Seller Workspace
+              </span>
+            }
+          />
         </Link>
 
         <div className="flex items-center gap-2 shrink-0">
