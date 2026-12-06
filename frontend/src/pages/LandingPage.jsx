@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
@@ -12,11 +12,11 @@ const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 // 🧩 REUSABLE COMPONENT: CATEGORY CARD
 // ==========================================
 const CategoryCard = ({ title, imageSrc, categoryParam }) => {
-  const navigate = useNavigate();
+  const destination = `/dashboard?category=${encodeURIComponent(categoryParam || title)}`;
   return (
-    <div
-      onClick={() => navigate(`/dashboard?category=${encodeURIComponent(categoryParam || title)}`)}
-      className="relative shrink-0 w-[357px] h-[357px] rounded-[12px] p-[4px] overflow-hidden group cursor-pointer"
+    <Link
+      to={destination}
+      className="relative block w-full aspect-[16/9] sm:aspect-square rounded-[12px] p-[4px] overflow-hidden group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FFF9EE]"
     >
 
       {/* 1. Category Background Image */}
@@ -26,8 +26,8 @@ const CategoryCard = ({ title, imageSrc, categoryParam }) => {
         className="absolute inset-0 w-full h-full object-cover rounded-[12px] transition-transform duration-700 group-hover:scale-105"
       />
 
-      {/* 2. Glassmorphism Title Bar (Nested perfectly inside the 4px padding) */}
-      <div className="absolute bottom-[4px] left-[4px] w-[349px] h-[72px] rounded-[8px] bg-[#5C5140]/50 border border-[#FFFFFF]/20 backdrop-blur-[40px] flex items-center justify-center overflow-hidden">
+      {/* 2. Glassmorphism Title Bar (Responsive to card width inside 4px padding) */}
+      <div className="absolute bottom-[4px] left-[4px] right-[4px] h-[52px] sm:h-[48px] md:h-[56px] lg:h-[64px] xl:h-[72px] rounded-[8px] bg-[#5C5140]/50 border border-[#FFFFFF]/20 backdrop-blur-[40px] flex items-center justify-center px-2 overflow-hidden">
 
         {/* 3. The Nested Title Dot Grid (Using the zero-DOM CSS radial injection) */}
         <div
@@ -39,13 +39,13 @@ const CategoryCard = ({ title, imageSrc, categoryParam }) => {
         />
 
         {/* 4. The Category Title */}
-        <h3 className="font-instrument text-[32px] font-normal text-white leading-none tracking-[-0.02em] z-10 m-0 p-0 antialiased">
+        <h3 className="font-instrument text-[26px] sm:text-[20px] md:text-[24px] lg:text-[28px] xl:text-[32px] font-normal text-white leading-none tracking-[-0.02em] z-10 m-0 p-0 text-center whitespace-nowrap antialiased">
           {title}
         </h3>
 
       </div>
 
-    </div>
+    </Link>
   );
 };
 
@@ -137,49 +137,47 @@ export default function LandingPage() {
       <Navbar />
 
       {/* ========================================== */}
-      {/* 📐 FIGMA EXACT: TEXT CONTAINER */}
+      {/* 📐 HERO SECTION: TEXT CONTAINER */}
       {/* ========================================== */}
 
-      {/* Master Container: w: 1312, h: 245, mt: 64px, strict vertical gap: 40px */}
-      <div className="mx-auto max-w-[1312px] px-6 lg:px-0 mt-[64px] flex flex-col items-center justify-start gap-[40px]">
+      <div className="w-full max-w-[1440px] mx-auto px-[16px] sm:px-[32px] lg:px-[64px] mt-[32px] sm:mt-[48px] lg:mt-[64px] flex flex-col items-center justify-start gap-[24px] sm:gap-[32px] lg:gap-[40px]">
 
-        {/* --- SECTION 1: HEADING + SUBTEXT (strict vertical gap: 16px) --- */}
-        <div className="flex flex-col items-center justify-start gap-[16px] w-full max-w-[1312px]">
+        {/* --- SECTION 1: HEADING + SUBTEXT --- */}
+        <div className="flex flex-col items-center justify-start gap-[12px] sm:gap-[16px] w-full max-w-[1312px]">
 
-          {/* Heading Component (w: 1312, h: 100, strict vertical gap: 4px) */}
-          <div className="flex flex-col items-center justify-center gap-[4px] w-full h-[100px] text-[#222222]">
+          {/* Heading Component */}
+          <div className="flex flex-col items-center justify-center gap-[4px] w-full text-[#222222]">
 
-            <h1 className="font-instrument text-[48px] font-normal leading-none tracking-[-0.02em] text-center m-0 p-0">
+            <h1 className="font-instrument text-[38px] sm:text-[44px] lg:text-[48px] font-normal leading-[1.05] lg:leading-none tracking-[-0.02em] text-center m-0 p-0">
               Tiny treasures.
             </h1>
 
-            <h1 className="font-instrument text-[48px] italic font-normal leading-none tracking-[-0.02em] text-center m-0 p-0">
+            <h1 className="font-instrument text-[38px] sm:text-[44px] lg:text-[48px] italic font-normal leading-[1.05] lg:leading-none tracking-[-0.02em] text-center m-0 p-0">
               Handmade with heart.
             </h1>
 
           </div>
 
-          {/* Subtext Component (Widened to 680px to guarantee 2 lines, line-height locked to 19px) */}
-          <p className="font-inter w-full max-w-[680px] text-[16px] font-normal text-[#000000]/55 tracking-[-0.03em] leading-[19px] text-center m-0 p-0 antialiased">
+          {/* Subtext Component */}
+          <p className="font-inter w-full max-w-[680px] text-[14px] sm:text-[16px] font-normal text-[#000000]/55 tracking-[-0.03em] leading-[1.45] sm:leading-[19px] text-center m-0 p-0 antialiased">
             From handcrafted mugs and cozy bedsheets to crochet keepsakes and thoughtful home décor, every piece is made to bring a little more warmth, charm, and color into your everyday life.
           </p>
 
         </div>
 
-        {/* --- SECTION 2: CTAs (w: 370, h: 51, gap: 12px) --- */}
-        {/* Notice: ZERO top margins here. The parent's gap-[40px] dictates the exact distance! */}
-        <div className="flex items-center justify-center gap-[12px] w-[370px] h-[51px] m-0 p-0">
+        {/* --- SECTION 2: CTAs --- */}
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-[12px] w-full sm:w-auto m-0 p-0">
 
           <Link
             to="/dashboard"
-            className="font-inter flex h-[51px] w-[176px] shrink-0 items-center justify-center rounded-[12px] bg-[#5C5140] text-[16px] font-normal leading-none tracking-[-0.03em] text-white whitespace-nowrap shadow-xs transition-all hover:bg-[#433a2e] active:scale-95 antialiased"
+            className="font-inter flex h-[48px] sm:h-[51px] w-full max-w-[260px] sm:w-[176px] sm:max-w-none shrink-0 items-center justify-center rounded-[12px] bg-[#5C5140] text-[15px] sm:text-[16px] font-normal leading-none tracking-[-0.03em] text-white whitespace-nowrap shadow-xs transition-all hover:bg-[#433a2e] active:scale-95 antialiased"
           >
             Shop the Collection
           </Link>
 
           <Link
             to="/dashboard"
-            className="font-inter flex h-[51px] w-[176px] shrink-0 items-center justify-center rounded-[12px] bg-[#DBD0BC]/40 border border-[#5C5140]/15 text-[16px] font-normal leading-none tracking-[-0.03em] text-[#5C5140] whitespace-nowrap transition-all hover:bg-[#DBD0BC] active:scale-95 antialiased"
+            className="font-inter flex h-[48px] sm:h-[51px] w-full max-w-[260px] sm:w-[176px] sm:max-w-none shrink-0 items-center justify-center rounded-[12px] bg-[#DBD0BC]/40 border border-[#5C5140]/15 text-[15px] sm:text-[16px] font-normal leading-none tracking-[-0.03em] text-[#5C5140] whitespace-nowrap transition-all hover:bg-[#DBD0BC] active:scale-95 antialiased"
           >
             Explore New Arrivals
           </Link>
@@ -189,58 +187,58 @@ export default function LandingPage() {
       </div>
 
       {/* ========================================== */}
-      {/* 🖼️ FIGMA EXACT: ILLUSTRATION + DOT GRID */}
+      {/* 🖼️ HERO SECTION: ILLUSTRATION + DOT GRID */}
       {/* ========================================== */}
 
-      <div className="mx-auto max-w-[1312px] h-[569px] mt-[64px] px-6 lg:px-0 relative overflow-hidden flex justify-center items-start pt-[18px] select-none">
+      <div className="w-full max-w-[1440px] mx-auto mt-[28px] sm:mt-[44px] lg:mt-[64px] px-[16px] sm:px-[32px] lg:px-[64px]">
+        <div className="w-full max-w-[1312px] mx-auto relative overflow-hidden flex justify-center items-center lg:items-start py-[20px] sm:py-[32px] lg:pt-[18px] lg:pb-[80px] select-none">
 
-        {/* --- LAYER 1: TIGHT BOUTIQUE PIN-PRICK DOT MATRIX --- */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            zIndex: 0,
-            backgroundColor: '#FFF9EE',
-            /* 1.5px soft brown dot repeating every 12px creates that dense Figma texture! */
-            backgroundImage: 'radial-gradient(rgba(92, 80, 64, 0.18) 1.2px, transparent 1.2px)',
-            backgroundSize: '12px 12px',
-          }}
-        />
+          {/* --- LAYER 1: TIGHT BOUTIQUE PIN-PRICK DOT MATRIX --- */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              zIndex: 0,
+              backgroundColor: '#FFF9EE',
+              /* 1.5px soft brown dot repeating every 12px creates that dense Figma texture! */
+              backgroundImage: 'radial-gradient(rgba(92, 80, 64, 0.18) 1.2px, transparent 1.2px)',
+              backgroundSize: '12px 12px',
+            }}
+          />
 
-        {/* --- LAYER 2: THE FIGMA FOG MASK (Melt top & bottom boundaries) --- */}
-        <div
-          className="absolute inset-0 pointer-events-none"
-          style={{
-            zIndex: 1,
-            background: 'linear-gradient(180deg, #FFF9EE 0%, rgba(255, 249, 238, 0) 22%, rgba(255, 249, 238, 0) 78%, #FFF9EE 100%)'
-          }}
-        />
+          {/* --- LAYER 2: THE FIGMA FOG MASK (Melt top & bottom boundaries) --- */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              zIndex: 1,
+              background: 'linear-gradient(180deg, #FFF9EE 0%, rgba(255, 249, 238, 0) 22%, rgba(255, 249, 238, 0) 78%, #FFF9EE 100%)'
+            }}
+          />
 
-        {/* --- LAYER 3: THE OPAQUE LCP ILLUSTRATION --- */}
-        {/* Removed mix-blend-multiply so the ceramic mugs physically block the wallpaper dots! */}
-        <img
-          src="/hero-illustration.svg"
-          alt="Handcrafted Treasures Showcase"
-          width={1051}
-          height={471}
-          loading="eager"
-          decoding="sync"
-          fetchPriority="high"
-          style={{ zIndex: 2 }}
-          className="w-full max-w-[1051px] h-[471px] object-contain drop-shadow-xs antialiased relative"
-        />
+          {/* --- LAYER 3: THE OPAQUE LCP ILLUSTRATION --- */}
+          {/* Removed mix-blend-multiply so the ceramic mugs physically block the wallpaper dots! */}
+          <img
+            src="/hero-illustration.svg"
+            alt="Handcrafted Treasures Showcase"
+            width={1051}
+            height={471}
+            loading="eager"
+            decoding="sync"
+            fetchPriority="high"
+            style={{ zIndex: 2 }}
+            className="w-full max-w-[1051px] h-auto aspect-[1051/471] object-contain drop-shadow-xs antialiased relative"
+          />
 
+        </div>
       </div>
 
       {/* ========================================== */}
-      {/* 🗂️ NEW SECTION: CATEGORY PAGE */}
+      {/* 🗂️ CATEGORY SECTION */}
       {/* ========================================== */}
 
-      {/* Master Category Wrapper: w-full, strict top/bottom padding 140px, px 64px */}
-      <div className="w-full max-w-[1440px] mx-auto pt-[140px] pb-[140px] px-[64px] flex flex-col items-center gap-[64px]">
+      <div className="w-full max-w-[1440px] mx-auto pt-[44px] pb-[32px] sm:pt-[48px] sm:pb-[40px] lg:pt-[48px] lg:pb-[50px] px-[16px] sm:px-[32px] lg:px-[64px] flex flex-col items-center gap-[24px] sm:gap-[32px] lg:gap-[48px]">
 
         {/* --- CORE FRAME 1: TEXT CONTAINER --- */}
-        {/* w: 1312, h: 92, gap: 14px */}
-        <div className="flex flex-col items-center justify-start gap-[14px] w-full max-w-[1312px] h-[92px]">
+        <div className="flex flex-col items-center justify-start gap-[12px] sm:gap-[14px] w-full max-w-[1312px]">
 
           {/* Frame 1.1: Section Tag Pill */}
           <div className="flex items-center justify-center gap-[8px] w-[148px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px] border-l border-transparent">
@@ -258,15 +256,14 @@ export default function LandingPage() {
           </div>
 
           {/* Frame 1.2: Main Heading */}
-          <h2 className="font-instrument text-[48px] font-normal text-[#222222] leading-none tracking-[-0.02em] text-center w-full h-[48px] m-0 p-0 antialiased">
+          <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal text-[#222222] leading-[1.05] lg:leading-none tracking-[-0.02em] text-center w-full m-0 p-0 antialiased">
             Find your Corner
           </h2>
 
         </div>
 
         {/* --- CORE FRAME 2: CATEGORY CONTAINER --- */}
-        {/* w: 1312, flex row, gap: 20px */}
-        <div className="flex flex-row items-center justify-center gap-[20px] w-full max-w-[1312px]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-[16px] sm:gap-[20px] w-full max-w-[1111px]">
 
           <CategoryCard
             title="Tableware"
@@ -291,25 +288,24 @@ export default function LandingPage() {
       </div>
 
       {/* ========================================== */}
-      {/* 📖 NEW SECTION: ABOUT (BENTO GRID) */}
+      {/* 📖 ABOUT SECTION (BENTO GRID) */}
       {/* ========================================== */}
 
-      <div className="w-full max-w-[1440px] mx-auto pt-[100px] pb-[100px] px-[32px] lg:px-[64px]">
+      <div className="w-full max-w-[1440px] mx-auto pt-[32px] pb-[32px] sm:pt-[40px] sm:pb-[40px] lg:pt-[50px] lg:pb-[50px] px-[16px] sm:px-[32px] lg:px-[64px] overflow-hidden">
 
         {/* Inner Stacking Context: Enforced gap-[56px] prevents collisions on 13-inch screens! */}
-        <div className="relative w-full lg:h-[670px] flex flex-col lg:flex-row items-start justify-between gap-[40px] xl:gap-[56px] z-10">
+        <div className="relative w-full lg:h-[670px] flex flex-col lg:flex-row items-start justify-between gap-[24px] sm:gap-[32px] lg:gap-[40px] xl:gap-[56px] z-10">
 
           {/* ========================================== */}
           {/* 🎯 CORE FRAME 2: LEFT SECTION (TEXT) */}
           {/* ========================================== */}
-          {/* Removed shrink-0 and added max-w. This allows the container to squeeze, wrapping the text into the extra vertical headroom! */}
-          <div className="relative z-10 flex flex-col justify-between w-full max-w-[424px] h-full min-h-[670px] lg:min-h-0">
+          <div className="relative z-10 flex flex-col justify-between gap-[24px] lg:gap-0 w-full lg:max-w-[424px] lg:h-full">
 
             {/* ========================================== */}
             {/* 🎯 CORE FRAME 1: THE BIGGER DOT GRID */}
             {/* ========================================== */}
-            {/* Anchored firmly to the left text container so it never bleeds into the images on smaller screens */}
-            <div className="absolute top-[69px] left-[1px] w-[741px] h-[507px] z-0 pointer-events-none">
+            {/* Constrained within section bounds on small viewports, full 741px behind bento on lg+ */}
+            <div className="absolute top-[24px] lg:top-[69px] left-0 w-full max-w-[741px] lg:w-[741px] h-[260px] sm:h-[320px] lg:h-[507px] z-0 pointer-events-none">
 
               {/* Layer 1: The Sparser 3px Dot Matrix */}
               <div
@@ -348,10 +344,10 @@ export default function LandingPage() {
                 </div>
 
                 <div className="flex flex-col gap-[4px] w-full text-[#222222]">
-                  <h2 className="font-instrument text-[48px] font-normal leading-none tracking-[-0.02em] m-0 p-0 antialiased">
+                  <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased">
                     Why
                   </h2>
-                  <h2 className="font-instrument text-[48px] italic font-normal leading-none tracking-[-0.02em] m-0 p-0 antialiased">
+                  <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] italic font-normal leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased">
                     Coloured Corners?
                   </h2>
                 </div>
@@ -359,7 +355,7 @@ export default function LandingPage() {
               </div>
 
               {/* Subtext */}
-              <p className="font-inter text-[16px] font-normal text-[#4A4A4A] leading-[1.4] tracking-[-0.03em] m-0 p-0 antialiased pr-4">
+              <p className="font-inter text-[15px] sm:text-[16px] font-normal text-[#4A4A4A] leading-[1.45] sm:leading-[1.4] tracking-[-0.03em] m-0 p-0 antialiased lg:pr-4">
                 Every home has that one corner that feels like you — a little messy, a little magical, completely yours.
                 <br /><br />
                 <span className="font-semibold text-[#222222]">Coloured Corners started with a simple idea:</span>
@@ -372,7 +368,7 @@ export default function LandingPage() {
             {/* CTA Button */}
             <Link
               to="/about"
-              className="relative z-10 font-inter flex h-[51px] w-[159px] shrink-0 items-center justify-center rounded-[12px] bg-[#5C5140] text-[16px] font-normal leading-none tracking-[-0.03em] text-white whitespace-nowrap shadow-xs transition-all hover:bg-[#433a2e] active:scale-95 antialiased mt-8 lg:mt-0"
+              className="relative z-10 font-inter flex h-[48px] sm:h-[51px] w-[159px] shrink-0 items-center justify-center rounded-[12px] bg-[#5C5140] text-[15px] sm:text-[16px] font-normal leading-none tracking-[-0.03em] text-white whitespace-nowrap shadow-xs transition-all hover:bg-[#433a2e] active:scale-95 antialiased"
             >
               Meet the Makers
             </Link>
@@ -382,10 +378,10 @@ export default function LandingPage() {
           {/* ========================================== */}
           {/* 🎯 CORE FRAME 3: RIGHT SECTION (BENTO GRID) */}
           {/* ========================================== */}
-          <div className="relative z-10 flex flex-col gap-[10px] w-full max-w-[832px] h-[670px] shrink-0 lg:shrink">
+          <div className="relative z-10 flex flex-col gap-[10px] w-full lg:max-w-[832px] lg:h-[670px] min-w-0">
 
             {/* Row 1 */}
-            <div className="flex flex-row gap-[10px] w-full h-[330px]">
+            <div className="flex flex-row gap-[10px] w-full h-[160px] sm:h-[240px] lg:h-[330px]">
               <div className="w-[67%] h-full p-[4px] rounded-[12px] overflow-hidden group bg-[#000000]/5">
                 <img src="/PrintingBedsheet.png" alt="Artisan printing" className="w-full h-full object-cover rounded-[8px] transition-transform duration-700 group-hover:scale-105" />
               </div>
@@ -395,7 +391,7 @@ export default function LandingPage() {
             </div>
 
             {/* Row 2 */}
-            <div className="flex flex-row gap-[10px] w-full h-[330px]">
+            <div className="flex flex-row gap-[10px] w-full h-[160px] sm:h-[240px] lg:h-[330px]">
               <div className="w-[33%] h-full p-[4px] rounded-[12px] overflow-hidden group bg-[#000000]/5">
                 <img src="/BagsNPouchesThumbnail.jpg" alt="Jute bag" className="w-full h-full object-cover rounded-[8px] transition-transform duration-700 group-hover:scale-105" />
               </div>
@@ -411,13 +407,13 @@ export default function LandingPage() {
       </div>
 
       {/* ========================================== */}
-      {/* 🌟 FIGMA EXACT: BESTSELLERS SECTION */}
+      {/* 🌟 BESTSELLERS SECTION */}
       {/* ========================================== */}
 
-      <section className="max-w-[1240px] w-full mx-auto px-6 lg:px-12 py-16 flex flex-col gap-10 relative">
+      <section className="max-w-[1240px] w-full mx-auto px-[16px] sm:px-[32px] lg:px-12 pt-[32px] pb-[32px] sm:pt-[40px] sm:pb-[40px] lg:pt-[50px] lg:pb-[50px] flex flex-col gap-[24px] sm:gap-[32px] lg:gap-[48px] relative">
 
         {/* --- CORE COMPONENT 1: TEXT CONTAINER (Strictly Centered 1:1 with Figma) --- */}
-        <div className="w-full flex flex-col items-center justify-center gap-[14px] text-center">
+        <div className="w-full flex flex-col items-center justify-center gap-[12px] sm:gap-[14px] text-center">
 
           {/* Frame 1.1: Tag Pill */}
           <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
@@ -428,11 +424,11 @@ export default function LandingPage() {
           </div>
 
           {/* Frame 1.2: Headline + Subtext */}
-          <div className="flex flex-col gap-[12px] items-center text-center">
-            <h2 className="font-instrument text-[48px] font-normal text-[#222222] leading-none tracking-[-0.02em] m-0 p-0 antialiased">
+          <div className="flex flex-col gap-[10px] sm:gap-[12px] items-center text-center">
+            <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal text-[#222222] leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased">
               Customer Favourites
             </h2>
-            <p className="font-inter text-[16px] font-normal text-[#000000]/54 leading-none tracking-[-0.03em] m-0 p-0 antialiased">
+            <p className="font-inter text-[14px] sm:text-[16px] font-normal text-[#000000]/54 leading-[1.4] sm:leading-none tracking-[-0.03em] m-0 p-0 antialiased">
               The corners people keep coming back to.
             </p>
           </div>
@@ -553,14 +549,13 @@ export default function LandingPage() {
 
 
       {/* ========================================== */}
-      {/* 💬 FIGMA EXACT: TESTIMONIALS SECTION */}
+      {/* 💬 TESTIMONIALS SECTION */}
       {/* ========================================== */}
 
-      {/* Master Root Frame: pt/pb 100px, overflow-hidden */}
-      <div className="w-full pt-[100px] pb-[100px] overflow-hidden flex flex-col gap-[64px] bg-[#FFF9EE]">
+      <div className="w-full pt-[32px] pb-0 sm:pt-[40px] sm:pb-0 lg:pt-[50px] lg:pb-[20px] overflow-hidden flex flex-col gap-[24px] sm:gap-[32px] lg:gap-[48px] bg-[#FFF9EE]">
 
         {/* --- CORE COMPONENT 1: HEADLINE + TAG --- */}
-        <div className="mx-auto w-full max-w-[1312px] px-[32px] lg:px-[64px] flex flex-col items-center justify-center gap-[14px]">
+        <div className="mx-auto w-full max-w-[1440px] px-[16px] sm:px-[32px] lg:px-[64px] flex flex-col items-center justify-center gap-[12px] sm:gap-[14px]">
 
           {/* Frame 1.1: Tag Pill (Exact 1:1 match with Bestsellers tag) */}
           <div className="flex items-center justify-center gap-[8px] h-[30px] rounded-full bg-[#000000]/10 pl-[4px] pr-[12px] py-[4px]">
@@ -571,7 +566,7 @@ export default function LandingPage() {
           </div>
 
           {/* Frame 1.2: Headline */}
-          <h2 className="font-instrument text-[48px] font-normal text-[#222222] leading-none tracking-[-0.02em] m-0 p-0 antialiased text-center">
+          <h2 className="font-instrument text-[36px] sm:text-[42px] lg:text-[48px] font-normal text-[#222222] leading-[1.05] lg:leading-none tracking-[-0.02em] m-0 p-0 antialiased text-center">
             What our Customers Say
           </h2>
 

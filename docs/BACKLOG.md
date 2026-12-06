@@ -13,8 +13,8 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 - **Verification Date:** `2026-12-06`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `ec0abb99df4e6fa69a9b530978b46b98f54e241a`
-- **Local Working-Tree Scope:** Phase 4E Final Commerce Hardening & Integrated Verification (`commerceConstants.js`, `paymentFinalizationService.js`, `reconciliationService.js`, `checkoutService.js`, `orderController.js`, `cartHelpers.js`, `OrderHistory.jsx`, `SellerOrdersPage.jsx`, regression tests in `phase4eCommerceHardening.test.js` & `phase4dOrdersAndPublishing.test.js`, docs).
+- **Baseline Commit:** `f2be2fd9ef409966781334df8d2af7c777c870ed`
+- **Local Working-Tree Scope:** Phase 4F Final Responsive Layout Correction (`frontend/src/pages/LandingPage.jsx`, `frontend/src/components/Navbar.jsx`, `frontend/tests/phase4fResponsiveLayout.test.js`, docs). Prior Phase 4A–4E commerce implementation is already committed on `ui/catalogue_product`.
 - **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred Phase 4 post-launch scope and maintainability cleanups. Phases `4D` and `4E` complete/harden `CC-001`, `CC-005`, `CC-006`, `CC-007`, `CC-009`, `CC-011`, and `CC-022` locally, leaving owner manual review (`VARIANT_STOREFRONT_ENABLED` + live webhook secret setup if desired) and commercial launch blockers (`CC-043`, `CC-044`) ahead.
 
 ---
@@ -234,9 +234,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/server.js`, `paymentController.js`, `orderController.js`, `inventoryService.js`, `paymentService.js`.
 
 #### CC-033 — Accessibility and responsive design audit
-- **Severity:** P2 | **Benefit:** High (improved keyboard, screen-reader, and mobile usability) | **Effort:** L | **Verification:** Documented — Verification Required | **Scheduling:** Deferred
-- **Issue:** Proposed audit of keyboard navigation, focus management, contrast, ARIA labels, drawer behavior, and mobile layouts across storefront components.
-- **Files:** `frontend/src/index.css`, `Navbar.jsx`, `CartSidebar.jsx`, `ProductCard.jsx`, `CategoryPills.jsx`, `SizeSelector.jsx`, `Dashboard.jsx`, `ProductDetail.jsx`, `Checkout.jsx`.
+- **Severity:** P2 | **Benefit:** High (improved keyboard, screen-reader, and mobile usability) | **Effort:** L | **Verification:** Partially Resolved Locally (`Phase 4F` Homepage & Navbar); Remaining Storefront/Auth Audit Deferred | **Scheduling:** Deferred (`Phase 6`)
+- **Issue & Partial Resolution:** Phase 4F resolved homepage category-card overflow, mobile hero/about vertical spacing, and `<Navbar />` tablet/mobile compression & accessible account dropdown (`0px` horizontal overflow verified across `320px`–`1440px`). Broader WCAG/responsive audit across `CartSidebar.jsx`, `ProductCard.jsx`, `CategoryPills.jsx`, `SizeSelector.jsx`, `Dashboard.jsx`, `ProductDetail.jsx`, `Checkout.jsx`, and `SignUp.jsx` (`390px` name row) remains deferred to Phase 6.
+- **Files:** `frontend/src/index.css`, `Navbar.jsx`, `LandingPage.jsx`, `CartSidebar.jsx`, `ProductCard.jsx`, `CategoryPills.jsx`, `SizeSelector.jsx`, `Dashboard.jsx`, `ProductDetail.jsx`, `Checkout.jsx`, `SignUp.jsx`.
 
 #### CC-034 — Frontend performance and bundle size
 - **Severity:** P2 | **Benefit:** Medium (faster initial load and responsiveness) | **Effort:** M–L | **Verification:** Verified Open | **Scheduling:** Deferred
