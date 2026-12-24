@@ -5,6 +5,7 @@ import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import PasswordField from '../components/common/PasswordField';
 import { PASSWORD_POLICY_SUMMARY, validateNewPassword } from '../utils/passwordPolicy';
+import { setLocalSessionToken } from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -54,7 +55,7 @@ export default function SignUpPage() {
       );
 
       if (res.data?.token) {
-        localStorage.setItem('token', res.data.token);
+        setLocalSessionToken(res.data.token);
       }
 
       const verificationEmailSent = res.data?.verificationEmailSent !== false;

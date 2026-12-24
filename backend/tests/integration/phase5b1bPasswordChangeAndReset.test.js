@@ -46,10 +46,11 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
       pStock: 5,
     });
 
-    // Legacy 8-char password continues to work for login AND currentPassword verification
+    // Legacy 6-character password (below the new 8-char minimum) continues to work for login AND currentPassword verification
+    const LEGACY_SHORT_PASS = 'oldpw!';
     const customerA = await createTestUser({
       email: 'revocation.a@test.local',
-      password: 'shortpw!',
+      password: LEGACY_SHORT_PASS,
       firstName: 'Dev',
       lastName: 'Sen',
     });
@@ -63,7 +64,7 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
     // Sign in as A on client 1 via HTTP login; mint independent A client 2 & B client tokens
     // (keeps total authLimiter calls in this file under 10 without weakening rate limiting)
     const loginA1 = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'revocation.a@test.local', password: 'shortpw!' },
+      body: { email: 'revocation.a@test.local', password: LEGACY_SHORT_PASS },
     });
     assert.equal(loginA1.status, 200);
     const tokenA2 = generateToken(customerA.user);
@@ -103,12 +104,12 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
     assert.equal(wrongCurrent.data.code, 'INVALID_CURRENT_PASSWORD');
     assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/auth/me', { token: loginA1.data.token })).status, 200);
 
-    // Policy & extra-field rejections leave sessions and password intact
+    // Policy & extra-field rejections (7-char, common 8-char, >72-byte, extra field) leave sessions and password intact
     assert.equal(
       (
         await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
           token: loginA1.data.token,
-          body: { currentPassword: 'shortpw!', newPassword: 'short' },
+          body: { currentPassword: LEGACY_SHORT_PASS, newPassword: 'oak mug' }, // 7 chars
         })
       ).status,
       400
@@ -117,7 +118,7 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
       (
         await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
           token: loginA1.data.token,
-          body: { currentPassword: 'shortpw!', newPassword: 'क'.repeat(25) }, // 75 bytes
+          body: { currentPassword: LEGACY_SHORT_PASS, newPassword: 'password' }, // common 8 chars
         })
       ).status,
       400
@@ -126,16 +127,26 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
       (
         await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
           token: loginA1.data.token,
-          body: { currentPassword: 'shortpw!', newPassword: STRONG_PASS_A, confirmPassword: STRONG_PASS_A },
+          body: { currentPassword: LEGACY_SHORT_PASS, newPassword: 'क'.repeat(25) }, // 75 bytes
+        })
+      ).status,
+      400
+    );
+    assert.equal(
+      (
+        await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
+          token: loginA1.data.token,
+          body: { currentPassword: LEGACY_SHORT_PASS, newPassword: STRONG_PASS_A, confirmPassword: STRONG_PASS_A },
         })
       ).status,
       400
     );
 
-    // Successful password change returns 200 with NO replacement token
+    // Successful password change with a valid non-common 8-char password returns 200 with NO replacement token
+    const VALID_8_CHAR = 'clay mug';
     const changeRes = await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
       token: loginA1.data.token,
-      body: { currentPassword: 'shortpw!', newPassword: STRONG_PASS_A },
+      body: { currentPassword: LEGACY_SHORT_PASS, newPassword: VALID_8_CHAR },
     });
     assert.equal(changeRes.status, 200);
     assert.equal(changeRes.data.token, undefined);
@@ -167,20 +178,20 @@ describe('Phase 5B.1B Integration: Password Change & Reset Two-Client Revocation
     assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/cart', { token: tokenB })).status, 200);
     assert.equal((await jsonRequest(srv.baseUrl, 'GET', '/orders/history', { token: tokenB })).status, 200);
 
-    // Old password rejected, new password works, basket & order history preserved
+    // Old password rejected, new 8-char password works, basket & order history preserved
     assert.equal(
-      (await jsonRequest(srv.baseUrl, 'POST', '/auth/login', { body: { email: 'revocation.a@test.local', password: 'shortpw!' } })).status,
+      (await jsonRequest(srv.baseUrl, 'POST', '/auth/login', { body: { email: 'revocation.a@test.local', password: LEGACY_SHORT_PASS } })).status,
       401
     );
     const reloginA = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'revocation.a@test.local', password: STRONG_PASS_A },
+      body: { email: 'revocation.a@test.local', password: VALID_8_CHAR },
     });
     assert.equal(reloginA.status, 200);
     assert.equal(jwt.verify(reloginA.data.token, process.env.JWT_SECRET).sv, 1);
 
     const unchangedRes = await jsonRequest(srv.baseUrl, 'POST', '/auth/change-password', {
       token: reloginA.data.token,
-      body: { currentPassword: STRONG_PASS_A, newPassword: STRONG_PASS_A },
+      body: { currentPassword: VALID_8_CHAR, newPassword: VALID_8_CHAR },
     });
     assert.equal(unchangedRes.status, 400);
     assert.equal(unchangedRes.data.code, 'PASSWORD_UNCHANGED');

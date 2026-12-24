@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useLocation, Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { buildOptimizedImageUrl } from '../utils/mediaDelivery';
 import {
@@ -17,12 +17,18 @@ export default function CartSidebar() {
     cart,
     cartSummary,
     cartError,
+    isSessionExpired,
     isCartLoading,
     fetchCart,
     updateQuantity,
     removeFromCart,
   } = useCart();
   const navigate = useNavigate();
+  const location = useLocation();
+  const currentRedirect = `${location.pathname}${location.search}`;
+  const signInHref = `/signin?redirect=${encodeURIComponent(
+    currentRedirect.startsWith('/') ? currentRedirect : '/dashboard'
+  )}`;
 
   const summary = cartSummary || calculateCartTotalsPaise(cart);
   const totalItems = summary.totalItems;
@@ -117,14 +123,24 @@ export default function CartSidebar() {
               className="rounded-lg border border-[#E8BEB7] bg-[#FCECE9] px-3.5 py-2.5 text-[13px] text-[#9A3424] flex items-center justify-between gap-3"
             >
               <span className="leading-snug">{cartError}</span>
-              <button
-                type="button"
-                disabled={isCartLoading}
-                onClick={() => fetchCart && fetchCart()}
-                className="shrink-0 rounded-md border border-[#9A3424]/40 bg-white px-2.5 py-1 text-[12px] font-medium text-[#9A3424] hover:bg-[#FAF4E8] disabled:opacity-60 cursor-pointer"
-              >
-                {isCartLoading ? 'Retrying...' : 'Retry'}
-              </button>
+              {isSessionExpired ? (
+                <Link
+                  to={signInHref}
+                  onClick={closeCart}
+                  className="shrink-0 rounded-md bg-[#5C5140] px-3 py-1.5 text-[12px] font-medium text-[#FFF9EE] hover:bg-[#3A332B] transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-1"
+                >
+                  Sign in again
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isCartLoading}
+                  onClick={() => fetchCart && fetchCart()}
+                  className="shrink-0 rounded-md border border-[#9A3424]/40 bg-white px-2.5 py-1 text-[12px] font-medium text-[#9A3424] hover:bg-[#FAF4E8] disabled:opacity-60 cursor-pointer"
+                >
+                  {isCartLoading ? 'Retrying...' : 'Retry'}
+                </button>
+              )}
             </div>
           )}
 

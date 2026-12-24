@@ -56,7 +56,7 @@ describe('Phase 4F Responsive Layout: LandingPage & Navbar Contracts', () => {
     assert.match(navbarSrc, /to="\/profile"[\s\S]*?My Account/);
     assert.match(navbarSrc, /to="\/orders\/history"[\s\S]*?My Orders/);
     assert.match(navbarSrc, /onClick=\{handleLogout\}[\s\S]*?Log out/);
-    assert.match(navbarSrc, /localStorage\.removeItem\('token'\)/);
+    assert.match(navbarSrc, /clearLocalSession\(\{ reason: 'signed_out' \}\)/);
     assert.match(navbarSrc, /resetSessionCart\(\)/);
     assert.match(navbarSrc, /window\.location\.href = '\/signin'/);
 

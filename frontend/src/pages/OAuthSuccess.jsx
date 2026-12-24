@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { useCart } from '../context/CartContext';
+import { setLocalSessionToken } from '../utils/sessionManager';
 
 export default function OAuthSuccess() {
   const [searchParams] = useSearchParams();
@@ -22,7 +23,7 @@ export default function OAuthSuccess() {
       }
 
       const guestId = localStorage.getItem('guestId');
-      localStorage.setItem('token', token);
+      setLocalSessionToken(token);
       localStorage.removeItem('needsOnboarding');
       localStorage.removeItem('pendingRole');
 

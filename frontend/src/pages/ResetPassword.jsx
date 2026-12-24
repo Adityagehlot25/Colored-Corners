@@ -5,6 +5,13 @@ import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import PasswordField from '../components/common/PasswordField';
 import { PASSWORD_POLICY_SUMMARY, validateNewPassword } from '../utils/passwordPolicy';
+import { classifyAccountApiError, fetchAuthenticatedUser } from '../utils/accountApi';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -68,12 +75,35 @@ export default function ResetPassword() {
     setIsSubmitting(true);
 
     try {
-      // Never clear localStorage token here: reset may be run for a different account or while signed out.
+      // Never clear localStorage token unconditionally: reset may be run for a different account or while signed out.
       const res = await axios.post(
         `${backendUrl}/auth/reset-password/${token}`,
         { newPassword },
         { timeout: 15000 }
       );
+      if (!isMountedRef.current) return;
+
+      // Safely revalidate any currently signed-in session without revealing the reset account ID.
+      // Clear only if confirmed invalid (401) and still matching the captured session token & generation.
+      const activeAuthContext = captureAuthRequestContext();
+      if (activeAuthContext.token) {
+        try {
+          await fetchAuthenticatedUser({ token: activeAuthContext.token });
+        } catch (revalidateErr) {
+          const classified = classifyAccountApiError(revalidateErr);
+          if (
+            classified.kind === 'unauthenticated' &&
+            isAuthContextCurrent(activeAuthContext)
+          ) {
+            handleProtectedUnauthorized({
+              requestToken: activeAuthContext.token,
+              requestGeneration: activeAuthContext.generation,
+              message: SESSION_EXPIRED_MESSAGE,
+            });
+          }
+        }
+      }
+
       if (!isMountedRef.current) return;
 
       setNewPassword('');

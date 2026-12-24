@@ -21,9 +21,21 @@ import {
   shouldApplyAccountResponse,
 } from '../utils/accountProfile';
 import {
+  MAX_PASSWORD_UTF8_BYTES,
+  PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE,
   PASSWORD_POLICY_SUMMARY,
+  isPasswordOverByteLimit,
   validateNewPassword,
 } from '../utils/passwordPolicy';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  clearLocalSession,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+  readSessionToken,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 const EMAIL_BADGE_CLASSES = {
   verified: 'bg-[#EEF5EE] text-[#2F5233] border-[#C6DEC8]',
@@ -36,7 +48,7 @@ export default function Profile() {
   const { resetSessionCart } = useCart() || {};
 
   const [viewState, setViewState] = useState(() =>
-    localStorage.getItem('token') ? 'loading' : 'unauthenticated'
+    readSessionToken() ? 'loading' : 'unauthenticated'
   );
   const [user, setUser] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
@@ -124,24 +136,37 @@ export default function Profile() {
   }, []);
 
   const expireActiveSession = useCallback(
-    (message) => {
+    (message = SESSION_EXPIRED_MESSAGE, { requestToken, requestGeneration } = {}) => {
+      const tokenToExpire = requestToken ?? readSessionToken();
+      if (tokenToExpire) {
+        const result = handleProtectedUnauthorized({
+          requestToken: tokenToExpire,
+          requestGeneration,
+          message: message || SESSION_EXPIRED_MESSAGE,
+        });
+        if (!result.handled && !result.alreadyExpired) {
+          return false;
+        }
+      }
+
       sessionEpochRef.current += 1;
       cancelInFlightRequests();
       resetTransientForms();
-      localStorage.removeItem('token');
       if (resetSessionCart) {
         resetSessionCart();
       }
       setUser(null);
-      setErrorMessage(message);
+      setErrorMessage(message || SESSION_EXPIRED_MESSAGE);
       setViewState('expired');
+      return true;
     },
     [cancelInFlightRequests, resetSessionCart, resetTransientForms]
   );
 
   const loadProfile = useCallback(
     async ({ tokenOverride, showLoading = true } = {}) => {
-      const token = tokenOverride ?? localStorage.getItem('token');
+      const authContext = captureAuthRequestContext(tokenOverride);
+      const token = authContext.token;
       if (!token) {
         sessionEpochRef.current += 1;
         cancelInFlightRequests();
@@ -173,13 +198,14 @@ export default function Profile() {
         });
 
         if (
+          !isAuthContextCurrent(authContext) ||
           !shouldApplyAccountResponse({
             requestSeq,
             latestSeq: requestSeqRef.current,
             requestEpoch,
             currentEpoch: sessionEpochRef.current,
             requestToken,
-            currentToken: localStorage.getItem('token'),
+            currentToken: readSessionToken(),
             isMounted: isMountedRef.current,
           })
         ) {
@@ -196,26 +222,30 @@ export default function Profile() {
         }
 
         if (
+          !isAuthContextCurrent(authContext) ||
           !shouldApplyAccountResponse({
             requestSeq,
             latestSeq: requestSeqRef.current,
             requestEpoch,
             currentEpoch: sessionEpochRef.current,
             requestToken,
-            currentToken: localStorage.getItem('token'),
+            currentToken: readSessionToken(),
             isMounted: isMountedRef.current,
           })
         ) {
           return;
         }
 
-        setUser(null);
-        setErrorMessage(classified.message);
-
         if (classified.kind === 'unauthenticated') {
-          expireActiveSession(classified.message);
+          expireActiveSession(classified.message, {
+            requestToken: authContext.token,
+            requestGeneration: authContext.generation,
+          });
           return;
         }
+
+        setUser(null);
+        setErrorMessage(classified.message);
 
         if (classified.kind === 'forbidden') {
           setViewState('suspended');
@@ -234,7 +264,7 @@ export default function Profile() {
 
   useEffect(() => {
     isMountedRef.current = true;
-    const token = localStorage.getItem('token');
+    const token = readSessionToken();
 
     if (!token) {
       navigate('/signin?redirect=%2Fprofile', { replace: true });
@@ -257,6 +287,28 @@ export default function Profile() {
   }, [cancelInFlightRequests, loadProfile, navigate]);
 
   useEffect(() => {
+    const unsubscribe = subscribeSessionChanges((event) => {
+      if (event.type === 'expired') {
+        sessionEpochRef.current += 1;
+        cancelInFlightRequests();
+        resetTransientForms();
+        setUser(null);
+        setErrorMessage(event.message || SESSION_EXPIRED_MESSAGE);
+        setViewState('expired');
+        return;
+      }
+
+      if (event.type === 'signed_out') {
+        sessionEpochRef.current += 1;
+        cancelInFlightRequests();
+        resetTransientForms();
+        setUser(null);
+        setErrorMessage('');
+        setViewState('unauthenticated');
+        navigate('/signin?redirect=%2Fprofile', { replace: true });
+      }
+    });
+
     const handleStorageChange = (event) => {
       if (event.key !== 'token' && event.key !== null) {
         return;
@@ -268,7 +320,7 @@ export default function Profile() {
       setUser(null);
       setErrorMessage('');
 
-      const nextToken = localStorage.getItem('token');
+      const nextToken = readSessionToken();
       if (!nextToken) {
         if (resetSessionCart) {
           resetSessionCart();
@@ -282,7 +334,10 @@ export default function Profile() {
     };
 
     window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', handleStorageChange);
+    };
   }, [cancelInFlightRequests, loadProfile, navigate, resetSessionCart, resetTransientForms]);
 
   const handleLogout = () => {
@@ -291,7 +346,7 @@ export default function Profile() {
     resetTransientForms();
     setUser(null);
     setErrorMessage('');
-    localStorage.removeItem('token');
+    clearLocalSession({ reason: 'signed_out' });
     if (resetSessionCart) {
       resetSessionCart();
     }
@@ -360,9 +415,10 @@ export default function Profile() {
       return;
     }
 
-    const requestToken = localStorage.getItem('token');
+    const authContext = captureAuthRequestContext();
+    const requestToken = authContext.token;
     if (!requestToken) {
-      expireActiveSession('Your session has expired. Please sign in again.');
+      expireActiveSession(SESSION_EXPIRED_MESSAGE);
       return;
     }
 
@@ -385,13 +441,14 @@ export default function Profile() {
       });
 
       if (
+        !isAuthContextCurrent(authContext) ||
         !shouldApplyAccountResponse({
           requestSeq,
           latestSeq: nameSaveSeqRef.current,
           requestEpoch,
           currentEpoch: sessionEpochRef.current,
           requestToken,
-          currentToken: localStorage.getItem('token'),
+          currentToken: readSessionToken(),
           isMounted: isMountedRef.current,
         })
       ) {
@@ -418,13 +475,14 @@ export default function Profile() {
       }
 
       if (
+        !isAuthContextCurrent(authContext) ||
         !shouldApplyAccountResponse({
           requestSeq,
           latestSeq: nameSaveSeqRef.current,
           requestEpoch,
           currentEpoch: sessionEpochRef.current,
           requestToken,
-          currentToken: localStorage.getItem('token'),
+          currentToken: readSessionToken(),
           isMounted: isMountedRef.current,
         })
       ) {
@@ -432,7 +490,10 @@ export default function Profile() {
       }
 
       if (classified.kind === 'unauthenticated') {
-        expireActiveSession(classified.message);
+        expireActiveSession(classified.message, {
+          requestToken: authContext.token,
+          requestGeneration: authContext.generation,
+        });
         return;
       }
 
@@ -495,6 +556,8 @@ export default function Profile() {
     const errors = {};
     if (currentPassword.length === 0) {
       errors.currentPassword = 'Please enter your current password.';
+    } else if (isPasswordOverByteLimit(currentPassword)) {
+      errors.currentPassword = PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE;
     }
 
     const policyCheck = validateNewPassword(newPassword, { email: user.email });
@@ -522,9 +585,10 @@ export default function Profile() {
       return;
     }
 
-    const requestToken = localStorage.getItem('token');
+    const authContext = captureAuthRequestContext();
+    const requestToken = authContext.token;
     if (!requestToken) {
-      expireActiveSession('Your session has expired. Please sign in again.');
+      expireActiveSession(SESSION_EXPIRED_MESSAGE);
       return;
     }
 
@@ -548,13 +612,14 @@ export default function Profile() {
       });
 
       if (
+        !isAuthContextCurrent(authContext) ||
         !shouldApplyAccountResponse({
           requestSeq,
           latestSeq: passwordSaveSeqRef.current,
           requestEpoch,
           currentEpoch: sessionEpochRef.current,
           requestToken,
-          currentToken: localStorage.getItem('token'),
+          currentToken: readSessionToken(),
           isMounted: isMountedRef.current,
         })
       ) {
@@ -566,7 +631,7 @@ export default function Profile() {
       cancelInFlightRequests();
       resetTransientForms();
       setUser(null);
-      localStorage.removeItem('token');
+      clearLocalSession({ reason: 'signed_out', expectedToken: requestToken });
       if (resetSessionCart) {
         resetSessionCart();
       }
@@ -587,13 +652,14 @@ export default function Profile() {
       }
 
       if (
+        !isAuthContextCurrent(authContext) ||
         !shouldApplyAccountResponse({
           requestSeq,
           latestSeq: passwordSaveSeqRef.current,
           requestEpoch,
           currentEpoch: sessionEpochRef.current,
           requestToken,
-          currentToken: localStorage.getItem('token'),
+          currentToken: readSessionToken(),
           isMounted: isMountedRef.current,
         })
       ) {
@@ -601,7 +667,10 @@ export default function Profile() {
       }
 
       if (classified.kind === 'unauthenticated') {
-        expireActiveSession(classified.message);
+        expireActiveSession(classified.message, {
+          requestToken: authContext.token,
+          requestGeneration: authContext.generation,
+        });
         return;
       }
 
@@ -643,6 +712,7 @@ export default function Profile() {
   const emailPresentation = user ? formatEmailStatusPresentation(user.emailStatus) : null;
   const roleLabel = user ? formatAccountRoleLabel(user.role, user.isApprovedSeller) : '';
   const showSellerHub = canAccessSellerHub(user);
+  const isCurrentPasswordOverLimit = isPasswordOverByteLimit(currentPassword);
 
   const namePatchPreview = user
     ? buildProfileNamePatch({
@@ -1148,6 +1218,37 @@ export default function Profile() {
                         disabled={isSavingPassword}
                         error={passwordFieldErrors.currentPassword}
                       />
+
+                      {(isCurrentPasswordOverLimit ||
+                        passwordFieldErrors.currentPassword ===
+                          PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE) && (
+                        <div
+                          role="status"
+                          className="rounded-xl border border-[#E8D2A6] bg-[#FDF5E6] px-4 py-3 font-inter text-xs text-[#6B4A00] leading-relaxed"
+                        >
+                          <p>
+                            {passwordFieldErrors.currentPassword ===
+                            PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE ? (
+                              <>
+                                Need help resetting a legacy password over {MAX_PASSWORD_UTF8_BYTES}{' '}
+                                bytes? Choose{' '}
+                              </>
+                            ) : (
+                              <>
+                                This password exceeds the {MAX_PASSWORD_UTF8_BYTES}-byte limit. If
+                                you used it before, choose{' '}
+                              </>
+                            )}
+                            <Link
+                              to="/forgot-password"
+                              className="font-semibold underline underline-offset-2 text-[#3A332B] hover:text-[#5C5140]"
+                            >
+                              Forgot password
+                            </Link>{' '}
+                            to set a new one. Your current session stays signed in until you reset.
+                          </p>
+                        </div>
+                      )}
 
                       <PasswordField
                         ref={newPasswordInputRef}

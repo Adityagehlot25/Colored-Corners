@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import { useCart } from '../context/CartContext';
 import { classifyOrderStatusResult } from '../utils/cartHelpers';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -19,34 +26,64 @@ export default function OrderFailed() {
 
   const [orderStatusData, setOrderStatusData] = useState(null);
   const [loading, setLoading] = useState(Boolean(orderId));
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   const fetchOrderStatus = useCallback(async () => {
-    const token = localStorage.getItem('token');
-    if (!token || !orderId) {
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token || !orderId) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
+    setIsSessionExpired(false);
     try {
       const res = await axios.get(
         `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${authContext.token}` } }
       );
+      if (!isAuthContextCurrent(authContext)) {
+        return;
+      }
       setOrderStatusData(res.data);
-    } catch {
-      // Keep fallback state if status check fails
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        const result = handleProtectedUnauthorized({
+          requestToken: authContext.token,
+          requestGeneration: authContext.generation,
+          message: SESSION_EXPIRED_MESSAGE,
+        });
+        if (result.handled || result.alreadyExpired) {
+          setOrderStatusData(null);
+          setIsSessionExpired(true);
+        }
+        return;
+      }
+      // Keep fallback state if status check fails temporarily
     } finally {
       setLoading(false);
     }
   }, [orderId]);
 
   useEffect(() => {
+    const unsubscribe = subscribeSessionChanges((event) => {
+      if (event.type === 'expired') {
+        setOrderStatusData(null);
+        setIsSessionExpired(true);
+        setLoading(false);
+      } else if (event.type === 'signed_out') {
+        setOrderStatusData(null);
+        navigate('/signin', { replace: true });
+      }
+    });
     const timer = setTimeout(() => {
       void fetchOrderStatus();
     }, 0);
-    return () => clearTimeout(timer);
-  }, [fetchOrderStatus]);
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [fetchOrderStatus, navigate]);
 
   const classification = orderStatusData
     ? classifyOrderStatusResult(orderStatusData)
@@ -83,6 +120,17 @@ export default function OrderFailed() {
         <div className="flex flex-col items-center gap-[32px] w-full max-w-[400px] p-[24px] rounded-[20px] border border-[rgba(92,80,64,0.20)] bg-white shadow-[0_10px_20px_0_rgba(0,0,0,0.10)]">
           {loading ? (
             <p className="py-10 text-sm text-[#5C5140]">Loading order payment status...</p>
+          ) : isSessionExpired ? (
+            <div role="alert" className="py-6 text-center space-y-4 w-full">
+              <h1 className="text-[#222222] text-[20px] font-semibold">Session Expired</h1>
+              <p className="text-sm text-[#5C5140]/80">{SESSION_EXPIRED_MESSAGE}</p>
+              <Link
+                to={`/signin?redirect=${encodeURIComponent(`/order-failed${orderId ? `?orderId=${orderId}` : ''}`)}`}
+                className="flex w-full h-[48px] items-center justify-center rounded-[12px] bg-[#5C5140] text-white text-sm font-medium hover:bg-[#3A332B] transition-colors"
+              >
+                Sign in again
+              </Link>
+            </div>
           ) : (
             <>
               <div className="flex flex-col justify-center items-center gap-[18px] self-stretch text-center">

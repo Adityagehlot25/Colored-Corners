@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
@@ -9,6 +9,15 @@ import {
   formatPaiseToInr,
   priceToPaise,
 } from '../utils/cartHelpers';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  getSafeErrorLogInfo,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+  readSessionToken,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -27,28 +36,153 @@ const BADGE_STYLES = {
 };
 
 export default function OrderHistory() {
+  const navigate = useNavigate();
   const [orders, setOrders] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(readSessionToken()));
   const [error, setError] = useState('');
+  const [errorKind, setErrorKind] = useState(null); // 'expired' | 'transient' | null
 
-  useEffect(() => {
-    const fetchOrderHistory = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        const res = await axios.get(`${backendUrl}/orders/history`, {
-          headers: { Authorization: `Bearer ${token}` },
+  const isMountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
+
+  const cancelInFlight = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
+  const loadOrderHistory = useCallback(async () => {
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) {
+      cancelInFlight();
+      setOrders([]);
+      setError('');
+      setErrorKind(null);
+      setLoading(false);
+      navigate('/signin?redirect=%2Forders%2Fhistory', { replace: true });
+      return;
+    }
+
+    cancelInFlight();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestSeq = ++requestSeqRef.current;
+
+    setLoading(true);
+    setError('');
+    setErrorKind(null);
+
+    try {
+      const res = await axios.get(`${backendUrl}/orders/history`, {
+        headers: { Authorization: `Bearer ${authContext.token}` },
+        signal: controller.signal,
+      });
+
+      if (
+        !isMountedRef.current ||
+        requestSeq !== requestSeqRef.current ||
+        !isAuthContextCurrent(authContext)
+      ) {
+        return;
+      }
+
+      setOrders(Array.isArray(res.data) ? res.data : []);
+      setError('');
+      setErrorKind(null);
+    } catch (err) {
+      if (
+        axios.isCancel?.(err) ||
+        err?.code === 'ERR_CANCELED' ||
+        err?.name === 'CanceledError' ||
+        err?.name === 'AbortError'
+      ) {
+        return;
+      }
+
+      if (!isMountedRef.current || requestSeq !== requestSeqRef.current) {
+        return;
+      }
+
+      if (err?.response?.status === 401) {
+        const result = handleProtectedUnauthorized({
+          requestToken: authContext.token,
+          requestGeneration: authContext.generation,
+          message: SESSION_EXPIRED_MESSAGE,
         });
-        setOrders(Array.isArray(res.data) ? res.data : []);
-      } catch (err) {
-        console.error('Error loading order history:', err);
-        setError('Could not load your order history. Please try again.');
-      } finally {
+        if (result.handled || result.alreadyExpired) {
+          setOrders([]);
+          setError(result.message || SESSION_EXPIRED_MESSAGE);
+          setErrorKind('expired');
+        }
+        return;
+      }
+
+      if (!isAuthContextCurrent(authContext)) {
+        return;
+      }
+
+      console.error('Error loading order history:', getSafeErrorLogInfo(err));
+      setError(
+        err?.response?.data?.message || 'Could not load your order history. Please try again.'
+      );
+      setErrorKind('transient');
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isMountedRef.current && requestSeq === requestSeqRef.current) {
         setLoading(false);
       }
-    };
+    }
+  }, [cancelInFlight, navigate]);
 
-    fetchOrderHistory();
-  }, []);
+  useEffect(() => {
+    isMountedRef.current = true;
+    const timer = setTimeout(() => {
+      void loadOrderHistory();
+    }, 0);
+
+    return () => {
+      isMountedRef.current = false;
+      clearTimeout(timer);
+      cancelInFlight();
+    };
+  }, [cancelInFlight, loadOrderHistory]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeSessionChanges((event) => {
+      cancelInFlight();
+      requestSeqRef.current += 1;
+
+      if (event.type === 'expired') {
+        setOrders([]);
+        setLoading(false);
+        setError(event.message || SESSION_EXPIRED_MESSAGE);
+        setErrorKind('expired');
+        return;
+      }
+
+      if (event.type === 'signed_out') {
+        setOrders([]);
+        setLoading(false);
+        setError('');
+        setErrorKind(null);
+        navigate('/signin?redirect=%2Forders%2Fhistory', { replace: true });
+        return;
+      }
+
+      if (event.type === 'changed') {
+        setOrders([]);
+        void loadOrderHistory();
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [cancelInFlight, loadOrderHistory, navigate]);
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-white font-sans flex flex-col">
@@ -66,9 +200,43 @@ export default function OrderHistory() {
             ))}
           </div>
         ) : error ? (
-          <div className="p-4 rounded-xl bg-red-900/20 border border-red-900 text-red-400">
-            {error}
-          </div>
+          errorKind === 'expired' ? (
+            <section
+              role="alert"
+              className="p-6 rounded-xl bg-white/5 border border-[#444] text-center max-w-lg mx-auto"
+            >
+              <h2 className="text-xl font-semibold text-white">Session Expired</h2>
+              <p className="text-sm text-gray-300 mt-2">{error}</p>
+              <div className="mt-5 flex flex-wrap justify-center gap-3">
+                <Link
+                  to="/signin?redirect=%2Forders%2Fhistory"
+                  className="inline-flex items-center justify-center px-5 py-2.5 rounded-lg bg-[#FFF9EE] text-[#3A332B] text-sm font-medium hover:bg-[#DBD0BC] transition-colors"
+                >
+                  Sign in again
+                </Link>
+                <Link
+                  to="/dashboard"
+                  className="inline-flex items-center justify-center px-5 py-2.5 rounded-lg border border-[#444] text-gray-200 text-sm font-medium hover:bg-white/10 transition-colors"
+                >
+                  Back to Shop
+                </Link>
+              </div>
+            </section>
+          ) : (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-900/20 border border-red-900 text-red-300 flex flex-wrap items-center justify-between gap-3"
+            >
+              <span>{error}</span>
+              <button
+                type="button"
+                onClick={() => void loadOrderHistory()}
+                className="px-4 py-1.5 rounded-lg border border-red-400/40 bg-red-950/40 text-red-200 text-sm font-medium hover:bg-red-900/40 cursor-pointer"
+              >
+                Try Again
+              </button>
+            </div>
+          )
         ) : orders.length === 0 ? (
           <div className="text-center py-16 border border-dashed border-[#333] rounded-xl bg-white/5">
             <p className="text-gray-500 text-lg">You haven&apos;t placed any orders yet.</p>

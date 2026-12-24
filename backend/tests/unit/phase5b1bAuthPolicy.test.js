@@ -20,10 +20,12 @@ const {
 const {
   MIN_PASSWORD_CODE_POINTS,
   MAX_PASSWORD_UTF8_BYTES,
+  PASSWORD_POLICY_SUMMARY,
   getPasswordCodePointLength,
   getPasswordByteLength,
   validateNewPasswordPolicy,
 } = require('../../src/validators/passwordPolicy');
+const { COMMON_WEAK_PASSWORDS } = require('../../src/constants/commonPasswords');
 
 describe('Phase 5B.1B Unit Tests: JWT Session Version, Error Classification, Name & Password Policies', () => {
   const originalSecret = process.env.JWT_SECRET;
@@ -185,27 +187,39 @@ describe('Phase 5B.1B Unit Tests: JWT Session Version, Error Classification, Nam
     assert.equal(validateProfileNamePatch({ lastName: 'A\x7FB' }).ok, false);
   });
 
-  it('enforces 15-code-point min, 72-UTF-8-byte max, whitespace preservation, multibyte bounds, and offline common-password checks', () => {
-    assert.equal(MIN_PASSWORD_CODE_POINTS, 15);
+  it('enforces 8-code-point min, 72-UTF-8-byte max, whitespace preservation, multibyte bounds, and offline common-password checks', () => {
+    assert.equal(MIN_PASSWORD_CODE_POINTS, 8);
     assert.equal(MAX_PASSWORD_UTF8_BYTES, 72);
+    assert.equal(
+      PASSWORD_POLICY_SUMMARY,
+      'Use at least 8 characters. Try a few unrelated words you can remember.'
+    );
+    assert.equal(
+      new Set(COMMON_WEAK_PASSWORDS).size,
+      COMMON_WEAK_PASSWORDS.length,
+      'COMMON_WEAK_PASSWORDS must not contain duplicates'
+    );
 
-    // Lowercase passphrase with spaces (no arbitrary character-class rules!)
-    const simplePassphrase = 'warm linen clay bowl';
-    assert.equal(validateNewPasswordPolicy(simplePassphrase).ok, true);
+    // Non-common 8-char passwords (lowercase + space, no mandatory symbol/digit/case rules)
+    assert.equal(validateNewPasswordPolicy('clay mug').ok, true);
+    assert.equal(validateNewPasswordPolicy('short pass').ok, true); // 10 chars
+    assert.equal(validateNewPasswordPolicy('warm linen clay bowl').ok, true); // 20 chars
+    assert.equal(validateNewPasswordPolicy('a2b3c4d5e6f7g8').ok, true); // 14 chars non-common
 
     // Leading/trailing spaces are preserved, never trimmed
-    const spaced15 = '  eleven chrs  ';
-    assert.equal(getPasswordCodePointLength(spaced15), 15);
-    assert.equal(validateNewPasswordPolicy(spaced15).ok, true);
+    const spaced8 = '  clay  ';
+    assert.equal(getPasswordCodePointLength(spaced8), 8);
+    assert.equal(validateNewPasswordPolicy(spaced8).ok, true);
 
-    // 14 code points rejected (ASCII, Devanagari, emoji)
-    assert.equal(validateNewPasswordPolicy('a2b3c4d5e6f7g8').code, 'PASSWORD_TOO_SHORT');
-    assert.equal(validateNewPasswordPolicy('कखगघङचछजझञटठडढ').code, 'PASSWORD_TOO_SHORT');
-    assert.equal(validateNewPasswordPolicy('🍵'.repeat(14)).code, 'PASSWORD_TOO_SHORT');
+    // 7 code points rejected (ASCII, Devanagari, emoji)
+    assert.equal(validateNewPasswordPolicy('oak mug').code, 'PASSWORD_TOO_SHORT');
+    assert.equal(validateNewPasswordPolicy('कखगघङचछ').code, 'PASSWORD_TOO_SHORT');
+    assert.equal(validateNewPasswordPolicy('🍵'.repeat(7)).code, 'PASSWORD_TOO_SHORT');
 
-    // Exact 15 multibyte code points accepted
-    assert.equal(validateNewPasswordPolicy('कखगघङचछजझञटठडढण').ok, true); // 45 bytes
-    assert.equal(validateNewPasswordPolicy('🍵🏺🧵🎨🌿🕯️📖🏡☕🪴🧺🧣🧶🪡🪴').ok, true); // 15+ code points
+    // Exact 8 multibyte code points accepted (including mixed Unicode)
+    assert.equal(validateNewPasswordPolicy('कखगघङचछज').ok, true); // 8 code points, 24 bytes
+    assert.equal(validateNewPasswordPolicy('कप चाय☕1').ok, true); // 8 code points, 20 bytes
+    assert.equal(validateNewPasswordPolicy('🍵🏺🧵🎨🌿🕯📖🏡').ok, true); // 8 code points, 32 bytes
 
     // Exact 72 UTF-8 bytes accepted; 73+ rejected without truncation
     const ascii72 = 'zK9!'.repeat(18);
@@ -223,13 +237,35 @@ describe('Phase 5B.1B Unit Tests: JWT Session Version, Error Classification, Nam
     assert.equal(validateNewPasswordPolicy(emoji18).ok, true);
     assert.equal(validateNewPasswordPolicy(`${emoji18}🍵`).code, 'PASSWORD_TOO_LONG'); // 76 bytes
 
-    // Common, repeated, sequential, and email-matching passwords rejected
-    assert.equal(validateNewPasswordPolicy('password12345678').code, 'PASSWORD_COMMON');
-    assert.equal(validateNewPasswordPolicy('Correct Horse Battery Staple').code, 'PASSWORD_COMMON');
-    assert.equal(validateNewPasswordPolicy('coloured corners').code, 'PASSWORD_COMMON');
-    assert.equal(validateNewPasswordPolicy('a'.repeat(15)).code, 'PASSWORD_TOO_WEAK');
-    assert.equal(validateNewPasswordPolicy('123456789012345').code, 'PASSWORD_COMMON');
-    assert.equal(validateNewPasswordPolicy('987654321098765').code, 'PASSWORD_COMMON');
+    // Common 8-14 char and 15+ char, repeated, sequential, and email-matching passwords rejected
+    for (const weak of [
+      'password',
+      'password123',
+      'qwerty123',
+      'letmein1',
+      'welcome123',
+      'tableware',
+      'beddings',
+      'handcrafted',
+      'coloured',
+      'corners1',
+      'colouredcorners',
+      'password12345678',
+      'Correct Horse Battery Staple',
+      'coloured corners',
+      '123456789012345',
+      '987654321098765',
+    ]) {
+      assert.equal(
+        validateNewPasswordPolicy(weak).code,
+        'PASSWORD_COMMON',
+        `Expected "${weak}" to be rejected as PASSWORD_COMMON`
+      );
+    }
+    assert.equal(validateNewPasswordPolicy('a'.repeat(8)).code, 'PASSWORD_TOO_WEAK');
+    assert.equal(validateNewPasswordPolicy('z'.repeat(15)).code, 'PASSWORD_TOO_WEAK');
+    assert.equal(validateNewPasswordPolicy('bcdefghi').code, 'PASSWORD_TOO_WEAK');
+    assert.equal(validateNewPasswordPolicy('87654321').code, 'PASSWORD_TOO_WEAK');
     assert.equal(validateNewPasswordPolicy('bcdefghijklmnop').code, 'PASSWORD_TOO_WEAK');
     assert.equal(
       validateNewPasswordPolicy('long.customer@example.com', { email: 'long.customer@example.com' }).code,

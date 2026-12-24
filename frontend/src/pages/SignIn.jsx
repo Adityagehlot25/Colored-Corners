@@ -1,23 +1,46 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import PasswordField from '../components/common/PasswordField';
+import {
+  PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE,
+  isPasswordOverByteLimit,
+} from '../utils/passwordPolicy';
+import {
+  clearSessionExpiredNotice,
+  getSessionExpiredNotice,
+  setLocalSessionToken,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
 export default function SignInPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
   const [error, setError] = useState('');
 
+  const passwordInputRef = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const notice = typeof location.state?.notice === 'string' ? location.state.notice : '';
+  const notice =
+    typeof location.state?.notice === 'string'
+      ? location.state.notice
+      : getSessionExpiredNotice() || '';
+  const isOverByteLimit = isPasswordOverByteLimit(password);
 
   const handleLogin = async (e) => {
     e.preventDefault();
     setError('');
+    setPasswordError('');
+
+    if (isPasswordOverByteLimit(password)) {
+      setPasswordError(PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE);
+      passwordInputRef.current?.focus();
+      return;
+    }
 
     try {
       const guestId = localStorage.getItem('guestId');
@@ -27,7 +50,8 @@ export default function SignInPage() {
         guestId,
       });
 
-      localStorage.setItem('token', res.data.token);
+      clearSessionExpiredNotice();
+      setLocalSessionToken(res.data.token);
       localStorage.removeItem('guestId');
 
       const searchParams = new URLSearchParams(location.search);
@@ -119,15 +143,49 @@ export default function SignInPage() {
               placeholder="Email Address"
               className="w-full h-[51px] px-4 rounded-[10px] bg-white border border-[#E8E1D3] focus:border-[#5C5140] outline-none placeholder:text-[#5C5140]/50 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] transition-all shadow-sm"
             />
-            <input
-              type="password"
+            <PasswordField
+              ref={passwordInputRef}
+              id="signin-password"
+              name="password"
+              label="Password"
+              hideLabel
               required
               autoComplete="current-password"
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (passwordError) setPasswordError('');
+              }}
               placeholder="Password"
-              className="w-full h-[51px] px-4 rounded-[10px] bg-white border border-[#E8E1D3] focus:border-[#5C5140] outline-none placeholder:text-[#5C5140]/50 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] transition-all shadow-sm"
+              error={passwordError}
             />
+
+            {isOverByteLimit && !passwordError && (
+              <div
+                role="status"
+                className="rounded-lg border border-[#E8D2A6] bg-[#FDF5E6] px-3.5 py-2.5 font-inter text-xs text-[#6B4A00] leading-relaxed"
+              >
+                <p>
+                  {PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE}{' '}
+                  <Link
+                    to="/forgot-password"
+                    className="font-semibold underline underline-offset-2 text-[#3A332B] hover:text-[#5C5140]"
+                  >
+                    Forgot password
+                  </Link>
+                </p>
+              </div>
+            )}
+            {passwordError === PASSWORD_OVER_LIMIT_RECOVERY_MESSAGE && (
+              <div className="text-right -mt-2">
+                <Link
+                  to="/forgot-password"
+                  className="font-inter text-xs font-semibold underline underline-offset-2 text-[#3A332B] hover:text-[#5C5140]"
+                >
+                  Forgot password
+                </Link>
+              </div>
+            )}
 
             <div className="text-right -mt-1">
               <Link

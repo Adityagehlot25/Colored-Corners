@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
@@ -9,6 +9,13 @@ import {
   formatPaiseToInr,
   priceToPaise,
 } from '../utils/cartHelpers';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -29,26 +36,47 @@ export default function OrderSuccess() {
   const [orderStatusData, setOrderStatusData] = useState(null);
   const [loading, setLoading] = useState(Boolean(orderId));
   const [fetchError, setFetchError] = useState('');
+  const [isSessionExpired, setIsSessionExpired] = useState(false);
 
   const loadPersistedOrderStatus = useCallback(async () => {
-    const token = localStorage.getItem('token');
-    if (!token || !orderId) {
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token || !orderId) {
       setLoading(false);
       return;
     }
 
     setLoading(true);
     setFetchError('');
+    setIsSessionExpired(false);
     try {
       const res = await axios.get(
         `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status?sync=1`,
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${authContext.token}` } }
       );
+      if (!isAuthContextCurrent(authContext)) {
+        return;
+      }
       setOrderStatusData(res.data);
       if (fetchCart) {
         await fetchCart();
       }
     } catch (err) {
+      if (err?.response?.status === 401) {
+        const result = handleProtectedUnauthorized({
+          requestToken: authContext.token,
+          requestGeneration: authContext.generation,
+          message: SESSION_EXPIRED_MESSAGE,
+        });
+        if (result.handled || result.alreadyExpired) {
+          setOrderStatusData(null);
+          setIsSessionExpired(true);
+          setFetchError(result.message || SESSION_EXPIRED_MESSAGE);
+        }
+        return;
+      }
+      if (!isAuthContextCurrent(authContext)) {
+        return;
+      }
       setFetchError(err?.response?.data?.message || 'Could not verify persisted order details.');
     } finally {
       setLoading(false);
@@ -56,11 +84,25 @@ export default function OrderSuccess() {
   }, [fetchCart, orderId]);
 
   useEffect(() => {
+    const unsubscribe = subscribeSessionChanges((event) => {
+      if (event.type === 'expired') {
+        setOrderStatusData(null);
+        setIsSessionExpired(true);
+        setFetchError(event.message || SESSION_EXPIRED_MESSAGE);
+        setLoading(false);
+      } else if (event.type === 'signed_out') {
+        setOrderStatusData(null);
+        navigate('/signin', { replace: true });
+      }
+    });
     const timer = setTimeout(() => {
       void loadPersistedOrderStatus();
     }, 0);
-    return () => clearTimeout(timer);
-  }, [loadPersistedOrderStatus]);
+    return () => {
+      clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [loadPersistedOrderStatus, navigate]);
 
   const formatDate = (val) => {
     if (!val) return '—';
@@ -100,6 +142,17 @@ export default function OrderSuccess() {
               <p className="text-xs text-[#5C5140]/75">
                 Verifying persisted payment state with the server.
               </p>
+            </div>
+          ) : isSessionExpired ? (
+            <div role="alert" className="py-6 text-center space-y-4">
+              <h1 className="text-[#222222] text-[20px] font-semibold">Session Expired</h1>
+              <p className="text-sm text-[#5C5140]/80">{fetchError}</p>
+              <Link
+                to={`/signin?redirect=${encodeURIComponent(`/order-success${orderId ? `?orderId=${orderId}` : ''}`)}`}
+                className="flex w-full h-[48px] items-center justify-center rounded-[12px] bg-[#5C5140] text-white text-sm font-medium hover:bg-[#3A332B] transition-colors"
+              >
+                Sign in again
+              </Link>
             </div>
           ) : fetchError || !orderId ? (
             <div className="py-6 text-center space-y-4">

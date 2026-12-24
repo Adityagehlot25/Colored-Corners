@@ -2,6 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { SearchIcon, BrandIdentity } from './icons';
+import {
+  clearLocalSession,
+  readSessionToken,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 export default function Navbar() {
   const { cart, setIsCartOpen, resetSessionCart } = useCart();
@@ -10,14 +15,35 @@ export default function Navbar() {
   const routeKey = `${location.pathname}${location.search}`;
 
   const [openRouteKey, setOpenRouteKey] = useState(null);
+  const [isLoggedIn, setIsLoggedIn] = useState(() => Boolean(readSessionToken()));
   const isAccountMenuOpen = openRouteKey === routeKey;
 
   const menuContainerRef = useRef(null);
   const accountButtonRef = useRef(null);
   const menuRef = useRef(null);
 
-  const token = localStorage.getItem('token');
-  const isLoggedIn = !!token;
+  useEffect(() => {
+    const syncAuth = () => {
+      setIsLoggedIn(Boolean(readSessionToken()));
+    };
+    const unsubscribe = subscribeSessionChanges(() => {
+      syncAuth();
+      setOpenRouteKey(null);
+    });
+    const handleStorage = (event) => {
+      if (event.key === 'token' || event.key === null) {
+        syncAuth();
+        if (!readSessionToken()) {
+          setOpenRouteKey(null);
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, []);
 
   const totalItems = cart.reduce((sum, item) => sum + (item.qty || 0), 0);
 
@@ -27,7 +53,7 @@ export default function Navbar() {
 
   const handleLogout = () => {
     closeAccountMenu();
-    localStorage.removeItem('token');
+    clearLocalSession({ reason: 'signed_out' });
     if (resetSessionCart) {
       resetSessionCart();
     }

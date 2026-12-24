@@ -1,10 +1,9 @@
 const { COMMON_WEAK_PASSWORD_SET } = require('../constants/commonPasswords');
 
-const MIN_PASSWORD_CODE_POINTS = 15;
+const MIN_PASSWORD_CODE_POINTS = 8;
 const MAX_PASSWORD_UTF8_BYTES = 72;
 
-const PASSWORD_POLICY_SUMMARY =
-  'Use at least 15 characters and no more than 72 UTF-8 bytes. Spaces, paste, password managers, and Unicode are allowed. Avoid common or repeated passwords.';
+const PASSWORD_POLICY_SUMMARY = `Use at least ${MIN_PASSWORD_CODE_POINTS} characters. Try a few unrelated words you can remember.`;
 
 function getPasswordCodePointLength(password) {
   return Array.from(password).length;
@@ -58,7 +57,7 @@ function isObviousCommonPassword(password, email = null) {
 /**
  * Validates new passwords for registration, password change, and password reset.
  * - Never trims or truncates input.
- * - Requires >= 15 Unicode code points and <= 72 UTF-8 bytes (bcrypt safe bound).
+ * - Requires >= 8 Unicode code points and <= 72 UTF-8 bytes (bcrypt safe bound).
  * - Rejects obvious common, repeated-character, or sequential passwords offline.
  * - Must NOT be applied to login or current-password verification.
  */
@@ -86,7 +85,7 @@ function validateNewPasswordPolicy(password, { email = null } = {}) {
     return {
       ok: false,
       code: 'PASSWORD_TOO_SHORT',
-      message: `Password must be at least ${MIN_PASSWORD_CODE_POINTS} characters long.`,
+      message: `Use at least ${MIN_PASSWORD_CODE_POINTS} characters. Try a few unrelated words you can remember.`,
     };
   }
 

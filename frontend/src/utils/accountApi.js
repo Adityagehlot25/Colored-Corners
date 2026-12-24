@@ -1,5 +1,7 @@
 import axios from 'axios';
 
+import { SESSION_EXPIRED_MESSAGE } from './sessionManager.js';
+
 export const BACKEND_URL = import.meta.env?.VITE_BACKEND_URL || 'http://localhost:8080';
 
 function buildAuthHeaders(token) {
@@ -28,7 +30,7 @@ export function classifyAccountApiError(
       kind: 'unauthenticated',
       status,
       code,
-      message: serverMessage || 'Your session has expired or is no longer valid. Please sign in again.',
+      message: SESSION_EXPIRED_MESSAGE,
     };
   }
 

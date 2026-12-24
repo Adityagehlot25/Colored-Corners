@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
@@ -14,6 +14,14 @@ import {
   priceToPaise,
   validateShippingAddressForm,
 } from '../utils/cartHelpers';
+import {
+  SESSION_EXPIRED_MESSAGE,
+  captureAuthRequestContext,
+  handleProtectedUnauthorized,
+  isAuthContextCurrent,
+  readSessionToken,
+  subscribeSessionChanges,
+} from '../utils/sessionManager';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 const fallbackRazorpayKeyId = import.meta.env.VITE_RAZORPAY_KEY_ID || '';
@@ -44,6 +52,7 @@ export default function Checkout() {
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [activeOrder, setActiveOrder] = useState(null);
   const [statusNotice, setStatusNotice] = useState(null);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const [shippingAddress, setShippingAddress] = useState({
@@ -62,20 +71,36 @@ export default function Checkout() {
   const isMountedRef = useRef(true);
   const idempotencyStateRef = useRef({ signature: null, key: null });
 
-  const authToken = localStorage.getItem('token');
+  const authToken = readSessionToken();
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unsubscribe = subscribeSessionChanges((event) => {
+      if (event.type === 'expired') {
+        setActiveOrder(null);
+        setStatusNotice(null);
+        setIsProcessingPayment(false);
+        inFlightSubmitRef.current = false;
+        setSessionExpiredMessage(event.message || SESSION_EXPIRED_MESSAGE);
+      } else if (event.type === 'signed_out') {
+        setActiveOrder(null);
+        setStatusNotice(null);
+        setIsProcessingPayment(false);
+        inFlightSubmitRef.current = false;
+        navigate('/signin?redirect=%2Fcheckout', { replace: true });
+      }
+    });
     return () => {
       isMountedRef.current = false;
+      unsubscribe();
     };
-  }, []);
+  }, [navigate]);
 
   useEffect(() => {
-    if (!authToken) {
+    if (!authToken && !sessionExpiredMessage) {
       navigate('/signin?redirect=/checkout');
     }
-  }, [authToken, navigate]);
+  }, [authToken, navigate, sessionExpiredMessage]);
 
   const quoteSummary = useMemo(
     () => buildCheckoutQuoteFromCart(cart, FIXED_SHIPPING_PAISE),
@@ -109,21 +134,43 @@ export default function Checkout() {
     return nextKey;
   }, [requestSignature]);
 
+  const handleCheckoutUnauthorized = useCallback((err, authContext) => {
+    if (err?.response?.status !== 401 || !authContext?.token) {
+      return { expired: false, stale: false };
+    }
+    const result = handleProtectedUnauthorized({
+      requestToken: authContext.token,
+      requestGeneration: authContext.generation,
+      message: SESSION_EXPIRED_MESSAGE,
+    });
+    if (result.handled || result.alreadyExpired) {
+      setActiveOrder(null);
+      setStatusNotice(null);
+      setIsProcessingPayment(false);
+      inFlightSubmitRef.current = false;
+      setSessionExpiredMessage(result.message || SESSION_EXPIRED_MESSAGE);
+      return { expired: true, stale: false };
+    }
+    return { expired: false, stale: true };
+  }, []);
+
   const loadActiveCheckout = useCallback(async () => {
-    const token = localStorage.getItem('token');
-    if (!token) return null;
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) return null;
     try {
       const res = await axios.get(`${backendUrl}/payments/checkout/active`, {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${authContext.token}` },
       });
-      if (!isMountedRef.current || localStorage.getItem('token') !== token) return null;
+      if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
       const found = res.data?.activeOrder || null;
       setActiveOrder(found);
       return found;
-    } catch {
+    } catch (err) {
+      if (!isMountedRef.current) return null;
+      handleCheckoutUnauthorized(err, authContext);
       return null;
     }
-  }, []);
+  }, [handleCheckoutUnauthorized]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -144,15 +191,15 @@ export default function Checkout() {
 
   const syncOrderStatus = useCallback(
     async (orderId, { navigateOnFinal = true } = {}) => {
-      const token = localStorage.getItem('token');
-      if (!token || !orderId) return null;
+      const authContext = captureAuthRequestContext();
+      if (!authContext.token || !orderId) return null;
 
       try {
         const res = await axios.get(
           `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status?sync=1`,
-          { headers: { Authorization: `Bearer ${token}` } }
+          { headers: { Authorization: `Bearer ${authContext.token}` } }
         );
-        if (!isMountedRef.current || localStorage.getItem('token') !== token) return null;
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
         const orderData = res.data;
 
         if (orderData.paymentState === 'FINALIZED' || orderData.status === 'PAID') {
@@ -207,11 +254,13 @@ export default function Checkout() {
           });
         }
         return orderData;
-      } catch {
+      } catch (err) {
+        if (!isMountedRef.current) return null;
+        handleCheckoutUnauthorized(err, authContext);
         return null;
       }
     },
-    [fetchCart, navigate]
+    [fetchCart, handleCheckoutUnauthorized, navigate]
   );
 
   // Auto-poll briefly when payment verification is pending
@@ -237,7 +286,13 @@ export default function Checkout() {
   }, [statusNotice, syncOrderStatus]);
 
   const openRazorpayCheckout = useCallback(
-    (orderResponseData, capturedSessionToken) => {
+    (orderResponseData, capturedAuthContext) => {
+      const capturedSessionToken = capturedAuthContext?.token || capturedAuthContext;
+      const authContext =
+        typeof capturedAuthContext === 'object' && capturedAuthContext?.token
+          ? capturedAuthContext
+          : captureAuthRequestContext(capturedSessionToken);
+
       if (!window.Razorpay) {
         toast.error('Payment gateway script is currently unavailable.');
         setIsProcessingPayment(false);
@@ -269,7 +324,7 @@ export default function Checkout() {
 
         handler: async function (paymentResponse) {
           // Guard against stale callbacks after session change or unmount
-          if (!isMountedRef.current || localStorage.getItem('token') !== capturedSessionToken) {
+          if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
             return;
           }
 
@@ -289,10 +344,10 @@ export default function Checkout() {
                 rzpSig: paymentResponse.razorpay_signature,
                 orderId: orderResponseData.orderId,
               },
-              { headers: { Authorization: `Bearer ${capturedSessionToken}` } }
+              { headers: { Authorization: `Bearer ${authContext.token}` } }
             );
 
-            if (!isMountedRef.current || localStorage.getItem('token') !== capturedSessionToken) {
+            if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
               return;
             }
 
@@ -318,7 +373,14 @@ export default function Checkout() {
               return;
             }
           } catch (verificationError) {
-            if (!isMountedRef.current || localStorage.getItem('token') !== capturedSessionToken) {
+            if (!isMountedRef.current) {
+              return;
+            }
+            const authOutcome = handleCheckoutUnauthorized(verificationError, authContext);
+            if (authOutcome.expired || authOutcome.stale) {
+              return;
+            }
+            if (!isAuthContextCurrent(authContext)) {
               return;
             }
 
@@ -425,7 +487,7 @@ export default function Checkout() {
 
       razorpayInstance.open();
     },
-    [fetchCart, loadActiveCheckout, navigate, syncOrderStatus]
+    [fetchCart, handleCheckoutUnauthorized, loadActiveCheckout, navigate, syncOrderStatus]
   );
 
   const handlePaymentSubmission = async () => {
@@ -450,8 +512,8 @@ export default function Checkout() {
       return;
     }
 
-    const token = localStorage.getItem('token');
-    if (!token) {
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) {
       toast.error('Please sign in to continue.');
       navigate('/signin?redirect=/checkout');
       return;
@@ -470,10 +532,10 @@ export default function Checkout() {
           idempotencyKey,
           expectedQuote: quoteSummary.expectedQuote,
         },
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${authContext.token}` } }
       );
 
-      if (!isMountedRef.current || localStorage.getItem('token') !== token) return;
+      if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
 
       if (orderResponseData.alreadyFinalized || orderResponseData.paymentState === 'FINALIZED') {
         await fetchCart();
@@ -484,9 +546,14 @@ export default function Checkout() {
       }
 
       setActiveOrder(orderResponseData);
-      openRazorpayCheckout(orderResponseData, token);
+      openRazorpayCheckout(orderResponseData, authContext);
     } catch (checkoutError) {
-      if (!isMountedRef.current || localStorage.getItem('token') !== token) return;
+      if (!isMountedRef.current) return;
+      const authOutcome = handleCheckoutUnauthorized(checkoutError, authContext);
+      if (authOutcome.expired || authOutcome.stale) {
+        return;
+      }
+      if (!isAuthContextCurrent(authContext)) return;
 
       const status = checkoutError?.response?.status;
       const errData = checkoutError?.response?.data || {};
@@ -527,8 +594,8 @@ export default function Checkout() {
 
   const handleRecoverActiveOrder = async () => {
     if (!activeOrder?.orderId || inFlightSubmitRef.current) return;
-    const token = localStorage.getItem('token');
-    if (!token) return;
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) return;
 
     inFlightSubmitRef.current = true;
     setIsProcessingPayment(true);
@@ -536,9 +603,9 @@ export default function Checkout() {
       const res = await axios.post(
         `${backendUrl}/payments/checkout/${encodeURIComponent(activeOrder.orderId)}/recover`,
         {},
-        { headers: { Authorization: `Bearer ${token}` } }
+        { headers: { Authorization: `Bearer ${authContext.token}` } }
       );
-      if (!isMountedRef.current || localStorage.getItem('token') !== token) return;
+      if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
       const data = res.data;
       if (data.alreadyFinalized || data.paymentState === 'FINALIZED') {
         await fetchCart();
@@ -550,12 +617,18 @@ export default function Checkout() {
       setActiveOrder(data);
       setStatusNotice(null);
       if (data.rzpOrderId && data.paymentState === 'AWAITING_PAYMENT') {
-        openRazorpayCheckout(data, token);
+        openRazorpayCheckout(data, authContext);
       } else {
         setIsProcessingPayment(false);
         inFlightSubmitRef.current = false;
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
+      const authOutcome = handleCheckoutUnauthorized(err, authContext);
+      if (authOutcome.expired || authOutcome.stale) {
+        return;
+      }
+      if (!isAuthContextCurrent(authContext)) return;
       const errData = err?.response?.data || {};
       const msg = errData?.message || 'Unable to recover checkout right now.';
       toast.error(msg);
@@ -575,17 +648,53 @@ export default function Checkout() {
 
   const handleResumeActivePayment = () => {
     if (!activeOrder || !activeOrder.rzpOrderId || isProcessingPayment) return;
-    const token = localStorage.getItem('token');
-    if (!token) return;
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) return;
     inFlightSubmitRef.current = true;
     setIsProcessingPayment(true);
-    openRazorpayCheckout(activeOrder, token);
+    openRazorpayCheckout(activeOrder, authContext);
   };
 
   const handleFieldChange = (field, value) => {
     setShippingAddress((prev) => ({ ...prev, [field]: value }));
     setTouchedFields((prev) => ({ ...prev, [field]: true }));
   };
+
+  if (sessionExpiredMessage) {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex items-center justify-center px-4 py-16">
+          <section
+            role="alert"
+            className="max-w-lg w-full rounded-2xl border border-[#DBD0BC] bg-white p-6 sm:p-8 text-center shadow-xs"
+          >
+            <h1 className="font-instrument text-[32px] text-[#3A332B] leading-tight">
+              Session Expired
+            </h1>
+            <p className="font-inter text-sm text-[#5C5140] mt-3 leading-relaxed">
+              {sessionExpiredMessage}
+            </p>
+            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+              <Link
+                to="/signin?redirect=%2Fcheckout"
+                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors"
+              >
+                Sign in again
+              </Link>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors"
+              >
+                Back to Shop
+              </Link>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
 
   if (cart.length === 0 && !activeOrder) {
     return (
