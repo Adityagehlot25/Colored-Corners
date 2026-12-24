@@ -11,10 +11,10 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 ## Verification Baseline
 
-- **Verification Date:** `2026-12-06`
+- **Verification Date:** `2026-12-24`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `23c4a4c728343b87871e987196d32cdf01b15338`
-- **Local Working-Tree Scope:** Phase 4F Storefront & Brand Identity Cleanup (`frontend/public/brand/`, `frontend/src/data/testimonials.js`, `frontend/src/utils/collectionSection.js`, `frontend/src/components/icons/{BrandIdentity,BrandLogo,CompanyNameText,index}.*`, `frontend/src/components/{Navbar,Footer,seller/SellerLayout}.jsx`, `frontend/src/pages/LandingPage.jsx`, `frontend/tests/phase4fStorefrontAndBrand.test.js`, docs). Prior Phase 4A–4F responsive work is committed on `ui/catalogue_product`.
+- **Baseline Commit:** `3a906deb2b6873b73d0e9b45e75afa30a74e4754`
+- **Local Working-Tree Scope:** Batch 02 Saved Addresses & Faster Checkout (`Migration 009`, `SavedAddress`, `/addresses` API, `DeliveryAddressForm`, `SavedAddressesSection`, `Checkout`/`Profile`/`OrderSuccess`/`OrderFailed`/`OrderHistory`/`CartContext`/`sessionManager` account-switching fixes, `batch02SavedAddresses.test.js`, `migrations.test.js`, docs). Prior Phase 4A–5B.1B Batch 01A work is committed through `3a906de`.
 - **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred Phase 4 post-launch scope and maintainability cleanups. Phases `4D` and `4E` complete/harden `CC-001`, `CC-005`, `CC-006`, `CC-007`, `CC-009`, `CC-011`, and `CC-022` locally, leaving owner manual review (`VARIANT_STOREFRONT_ENABLED` + live webhook secret setup if desired) and commercial launch blockers (`CC-043`, `CC-044`) ahead.
 
 ---

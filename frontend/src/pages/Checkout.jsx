@@ -4,21 +4,42 @@ import { useCart } from '../context/CartContext';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import DeliveryAddressForm from '../components/addresses/DeliveryAddressForm';
+import CheckoutAddressSelector from '../components/addresses/CheckoutAddressSelector';
 import toast from 'react-hot-toast';
 import {
   FIXED_SHIPPING_PAISE,
-  INDIAN_STATES_AND_UTS,
   buildCheckoutQuoteFromCart,
   formatPaiseToInr,
   formatVariantLabel,
   priceToPaise,
+  sanitizeShippingAddressInput,
   validateShippingAddressForm,
 } from '../utils/cartHelpers';
 import {
+  classifyAddressApiError,
+  createSavedAddress,
+  listSavedAddresses,
+  updateSavedAddress,
+} from '../utils/addressApi';
+import {
+  EMPTY_SHIPPING_ADDRESS,
+  MAX_SAVED_ADDRESSES,
+  areShippingAddressesEqual,
+  buildSaveAddressPayload,
+  formatAddressLabel,
+  formatFullAddressLines,
+  normalizeShippingFieldsForForm,
+  sortSavedAddresses,
+  validateAddressLabelFields,
+} from '../utils/addressHelpers';
+import {
   SESSION_EXPIRED_MESSAGE,
   captureAuthRequestContext,
+  getSessionGeneration,
   handleProtectedUnauthorized,
   isAuthContextCurrent,
+  notifyExternalTokenChange,
   readSessionToken,
   subscribeSessionChanges,
 } from '../utils/sessionManager';
@@ -26,10 +47,18 @@ import {
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 const fallbackRazorpayKeyId = import.meta.env.VITE_RAZORPAY_KEY_ID || '';
 
-const majorIndianCities = [
-  'Mumbai', 'Delhi', 'Bengaluru', 'Hyderabad', 'Ahmedabad', 'Chennai', 'Kolkata', 'Surat', 'Pune',
-  'Jaipur', 'Lucknow', 'Kanpur', 'Nagpur', 'Indore', 'Thane', 'Bhopal', 'Visakhapatnam',
-];
+const ALL_ADDRESS_TOUCHED = Object.freeze({
+  labelType: true,
+  customLabel: true,
+  recipientName: true,
+  phone: true,
+  flat: true,
+  building: true,
+  line2: true,
+  pin: true,
+  city: true,
+  state: true,
+});
 
 function formatCountdown(expiresAtIso, nowMs) {
   if (!expiresAtIso) return null;
@@ -45,139 +74,285 @@ function formatCountdown(expiresAtIso, nowMs) {
   };
 }
 
-export default function Checkout() {
+function isCanceledError(err) {
+  return Boolean(
+    axios.isCancel?.(err) ||
+      err?.code === 'ERR_CANCELED' ||
+      err?.name === 'CanceledError' ||
+      err?.name === 'AbortError'
+  );
+}
+
+function CheckoutAddressSummaryBlock({ shippingAddress, heading = null }) {
+  if (!shippingAddress || typeof shippingAddress !== 'object') return null;
+  const lines = formatFullAddressLines(shippingAddress);
+  return (
+    <div className="font-inter text-sm text-[#3A332B] space-y-0.5 min-w-0 [overflow-wrap:anywhere]">
+      {heading && (
+        <p className="text-[11px] font-semibold uppercase tracking-wider text-[#5C5140]/80 mb-0.5">
+          {heading}
+        </p>
+      )}
+      <p className="font-semibold">{shippingAddress.recipientName}</p>
+      <p className="text-[#5C5140]">{lines.streetLine}</p>
+      {lines.line2 && <p className="text-[#5C5140]">{lines.line2}</p>}
+      <p className="text-[#5C5140]">{lines.localityLine}</p>
+      <p className="text-[#5C5140]">{shippingAddress.country || 'India'}</p>
+      <p className="text-xs text-[#3A332B] pt-0.5">
+        Phone: <span className="font-medium">+91 {shippingAddress.phone}</span>
+      </p>
+    </div>
+  );
+}
+
+function CheckoutSessionView({ onSessionExpired }) {
   const { cart, fetchCart } = useCart();
   const navigate = useNavigate();
 
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [isVerifyingBeforePay, setIsVerifyingBeforePay] = useState(false);
   const [activeOrder, setActiveOrder] = useState(null);
   const [statusNotice, setStatusNotice] = useState(null);
-  const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const [shippingAddress, setShippingAddress] = useState({
-    recipientName: '',
-    phone: '',
-    flat: '',
-    building: '',
-    line2: '',
-    pin: '',
-    city: '',
-    state: '',
-  });
-  const [touchedFields, setTouchedFields] = useState({});
+  // Address book & selection state (scoped strictly to this session mount)
+  const [savedAddresses, setSavedAddresses] = useState([]);
+  const [maxAddresses, setMaxAddresses] = useState(MAX_SAVED_ADDRESSES);
+  const [addressLoadState, setAddressLoadState] = useState('loading'); // 'loading' | 'ready' | 'error'
+  const [addressLoadError, setAddressLoadError] = useState('');
+
+  const [addressView, setAddressView] = useState('loading'); // 'loading' | 'summary' | 'form'
+  const [selectedSource, setSelectedSource] = useState('none'); // 'none' | 'saved' | 'one_time'
+  const [selectedAddress, setSelectedAddress] = useState(null);
+  const [confirmedOneTimeAddress, setConfirmedOneTimeAddress] = useState(null);
+  const [showAllSavedAddresses, setShowAllSavedAddresses] = useState(false);
+
+  // Reusable address form state
+  const [formPurpose, setFormPurpose] = useState('new_empty'); // 'new_empty' | 'new_unavailable' | 'new_other' | 'edit_saved'
+  const [editingSavedAddress, setEditingSavedAddress] = useState(null);
+  const [editActionMode, setEditActionMode] = useState('one_time'); // 'one_time' | 'update_saved'
+  const [formValues, setFormValues] = useState({ ...EMPTY_SHIPPING_ADDRESS });
+  const [labelType, setLabelType] = useState('HOME');
+  const [customLabel, setCustomLabel] = useState('');
+  const [saveToBookDraft, setSaveToBookDraft] = useState(false);
+  const [makeDefaultDraft, setMakeDefaultDraft] = useState(false);
+  const [formTouched, setFormTouched] = useState({});
+  const [formError, setFormError] = useState('');
+  const [addressSuccessNotice, setAddressSuccessNotice] = useState('');
+  const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const [uncertainAddressSave, setUncertainAddressSave] = useState(false);
+  const [staleFormConflict, setStaleFormConflict] = useState(null);
+  const [addressConflict, setAddressConflict] = useState(null);
 
   const inFlightSubmitRef = useRef(false);
+  const inFlightAddressSaveRef = useRef(false);
+  const hasUserInteractedRef = useRef(false);
   const isMountedRef = useRef(true);
   const idempotencyStateRef = useRef({ signature: null, key: null });
+  const previousSelectionRef = useRef(null);
 
-  const authToken = readSessionToken();
+  const addressLoadAbortRef = useRef(null);
+  const addressSaveAbortRef = useRef(null);
+  const activeOrderAbortRef = useRef(null);
+  const orderStatusAbortRef = useRef(null);
+  const checkoutAbortRef = useRef(null);
+  const addressLoadSeqRef = useRef(0);
+  const addressSaveSeqRef = useRef(0);
+  const pollTimerRef = useRef(null);
+  const firstInputRef = useRef(null);
+
+  const abortRef = (refObj) => {
+    if (refObj.current) {
+      refObj.current.abort();
+      refObj.current = null;
+    }
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
-    const unsubscribe = subscribeSessionChanges((event) => {
-      if (event.type === 'expired') {
-        setActiveOrder(null);
-        setStatusNotice(null);
-        setIsProcessingPayment(false);
-        inFlightSubmitRef.current = false;
-        setSessionExpiredMessage(event.message || SESSION_EXPIRED_MESSAGE);
-      } else if (event.type === 'signed_out') {
-        setActiveOrder(null);
-        setStatusNotice(null);
-        setIsProcessingPayment(false);
-        inFlightSubmitRef.current = false;
-        navigate('/signin?redirect=%2Fcheckout', { replace: true });
-      }
-    });
     return () => {
       isMountedRef.current = false;
-      unsubscribe();
-    };
-  }, [navigate]);
-
-  useEffect(() => {
-    if (!authToken && !sessionExpiredMessage) {
-      navigate('/signin?redirect=/checkout');
-    }
-  }, [authToken, navigate, sessionExpiredMessage]);
-
-  const quoteSummary = useMemo(
-    () => buildCheckoutQuoteFromCart(cart, FIXED_SHIPPING_PAISE),
-    [cart]
-  );
-
-  const addressValidation = useMemo(
-    () => validateShippingAddressForm(shippingAddress),
-    [shippingAddress]
-  );
-
-  const requestSignature = useMemo(() => {
-    return JSON.stringify({
-      address: addressValidation.sanitized,
-      quote: quoteSummary.expectedQuote,
-    });
-  }, [addressValidation.sanitized, quoteSummary.expectedQuote]);
-
-  const getIdempotencyKeyForCurrentPayload = useCallback(() => {
-    if (
-      idempotencyStateRef.current.signature === requestSignature &&
-      idempotencyStateRef.current.key
-    ) {
-      return idempotencyStateRef.current.key;
-    }
-    const nextKey = `chk_${crypto.randomUUID()}`;
-    idempotencyStateRef.current = {
-      signature: requestSignature,
-      key: nextKey,
-    };
-    return nextKey;
-  }, [requestSignature]);
-
-  const handleCheckoutUnauthorized = useCallback((err, authContext) => {
-    if (err?.response?.status !== 401 || !authContext?.token) {
-      return { expired: false, stale: false };
-    }
-    const result = handleProtectedUnauthorized({
-      requestToken: authContext.token,
-      requestGeneration: authContext.generation,
-      message: SESSION_EXPIRED_MESSAGE,
-    });
-    if (result.handled || result.alreadyExpired) {
-      setActiveOrder(null);
-      setStatusNotice(null);
-      setIsProcessingPayment(false);
       inFlightSubmitRef.current = false;
-      setSessionExpiredMessage(result.message || SESSION_EXPIRED_MESSAGE);
-      return { expired: true, stale: false };
-    }
-    return { expired: false, stale: true };
+      inFlightAddressSaveRef.current = false;
+      abortRef(addressLoadAbortRef);
+      abortRef(addressSaveAbortRef);
+      abortRef(activeOrderAbortRef);
+      abortRef(orderStatusAbortRef);
+      abortRef(checkoutAbortRef);
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
   }, []);
+
+  const handleCheckoutUnauthorized = useCallback(
+    (err, authContext) => {
+      if (err?.response?.status !== 401 || !authContext?.token) {
+        return { expired: false, stale: false };
+      }
+      const result = handleProtectedUnauthorized({
+        requestToken: authContext.token,
+        requestGeneration: authContext.generation,
+        message: SESSION_EXPIRED_MESSAGE,
+      });
+      if (result.handled || result.alreadyExpired) {
+        inFlightSubmitRef.current = false;
+        inFlightAddressSaveRef.current = false;
+        onSessionExpired(result.message || SESSION_EXPIRED_MESSAGE);
+        return { expired: true, stale: false };
+      }
+      return { expired: false, stale: true };
+    },
+    [onSessionExpired]
+  );
+
+  const loadAddressBook = useCallback(
+    async ({ preserveUserState = false } = {}) => {
+      const authContext = captureAuthRequestContext();
+      if (!authContext.token) return null;
+
+      abortRef(addressLoadAbortRef);
+      const controller = new AbortController();
+      addressLoadAbortRef.current = controller;
+      const seq = ++addressLoadSeqRef.current;
+
+      if (!preserveUserState) {
+        setAddressLoadState('loading');
+        setAddressLoadError('');
+      }
+
+      try {
+        const data = await listSavedAddresses({
+          token: authContext.token,
+          signal: controller.signal,
+        });
+        if (!isMountedRef.current || seq !== addressLoadSeqRef.current || !isAuthContextCurrent(authContext)) {
+          return null;
+        }
+        const sorted = sortSavedAddresses(data.addresses);
+        setSavedAddresses(sorted);
+        setMaxAddresses(data.maxAddresses || MAX_SAVED_ADDRESSES);
+        setAddressLoadState('ready');
+        setAddressLoadError('');
+
+        // Never overwrite manual input or an explicit selection made while this fetch was in flight
+        if (!preserveUserState && !hasUserInteractedRef.current) {
+          if (sorted.length > 0) {
+            setSelectedSource('saved');
+            setSelectedAddress(sorted[0]);
+            setConfirmedOneTimeAddress(null);
+            setAddressView('summary');
+          } else {
+            setSelectedSource('none');
+            setSelectedAddress(null);
+            setFormPurpose('new_empty');
+            setSaveToBookDraft(false);
+            setMakeDefaultDraft(true);
+            setAddressView('form');
+          }
+        }
+        return sorted;
+      } catch (err) {
+        if (isCanceledError(err)) return null;
+        const classified = classifyAddressApiError(err, 'Could not load saved addresses right now.');
+        if (!isMountedRef.current || seq !== addressLoadSeqRef.current) return null;
+        if (classified.kind === 'unauthenticated') {
+          handleCheckoutUnauthorized(err, authContext);
+          return null;
+        }
+        if (!isAuthContextCurrent(authContext)) return null;
+
+        setAddressLoadState('error');
+        setAddressLoadError(classified.message);
+        if (!preserveUserState && !hasUserInteractedRef.current) {
+          setSelectedSource('none');
+          setSelectedAddress(null);
+          setFormPurpose('new_unavailable');
+          setSaveToBookDraft(false);
+          setAddressView('form');
+        }
+        return null;
+      } finally {
+        if (addressLoadAbortRef.current === controller) {
+          addressLoadAbortRef.current = null;
+        }
+      }
+    },
+    [handleCheckoutUnauthorized]
+  );
+
+  const hydrateOrderSnapshotAddress = useCallback(
+    async (orderId) => {
+      const authContext = captureAuthRequestContext();
+      if (!authContext.token || !orderId) return;
+      abortRef(orderStatusAbortRef);
+      const controller = new AbortController();
+      orderStatusAbortRef.current = controller;
+      try {
+        const res = await axios.get(
+          `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status`,
+          {
+            headers: { Authorization: `Bearer ${authContext.token}` },
+            signal: controller.signal,
+          }
+        );
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
+        if (res.data?.shippingAddress) {
+          setActiveOrder((prev) =>
+            prev && prev.orderId === orderId
+              ? { ...prev, shippingAddress: res.data.shippingAddress }
+              : prev
+          );
+        }
+      } catch (err) {
+        if (isCanceledError(err) || !isMountedRef.current) return;
+        handleCheckoutUnauthorized(err, authContext);
+      } finally {
+        if (orderStatusAbortRef.current === controller) {
+          orderStatusAbortRef.current = null;
+        }
+      }
+    },
+    [handleCheckoutUnauthorized]
+  );
 
   const loadActiveCheckout = useCallback(async () => {
     const authContext = captureAuthRequestContext();
     if (!authContext.token) return null;
+    abortRef(activeOrderAbortRef);
+    const controller = new AbortController();
+    activeOrderAbortRef.current = controller;
     try {
       const res = await axios.get(`${backendUrl}/payments/checkout/active`, {
         headers: { Authorization: `Bearer ${authContext.token}` },
+        signal: controller.signal,
       });
       if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
       const found = res.data?.activeOrder || null;
       setActiveOrder(found);
+      if (found && !found.shippingAddress && found.orderId) {
+        void hydrateOrderSnapshotAddress(found.orderId);
+      }
       return found;
     } catch (err) {
-      if (!isMountedRef.current) return null;
+      if (isCanceledError(err) || !isMountedRef.current) return null;
       handleCheckoutUnauthorized(err, authContext);
       return null;
+    } finally {
+      if (activeOrderAbortRef.current === controller) {
+        activeOrderAbortRef.current = null;
+      }
     }
-  }, [handleCheckoutUnauthorized]);
+  }, [handleCheckoutUnauthorized, hydrateOrderSnapshotAddress]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       void loadActiveCheckout();
+      void loadAddressBook({ preserveUserState: false });
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadActiveCheckout]);
+  }, [loadActiveCheckout, loadAddressBook]);
 
   useEffect(() => {
     if (!activeOrder?.reservationExpiresAt) return undefined;
@@ -194,17 +369,24 @@ export default function Checkout() {
       const authContext = captureAuthRequestContext();
       if (!authContext.token || !orderId) return null;
 
+      abortRef(orderStatusAbortRef);
+      const controller = new AbortController();
+      orderStatusAbortRef.current = controller;
+
       try {
         const res = await axios.get(
           `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status?sync=1`,
-          { headers: { Authorization: `Bearer ${authContext.token}` } }
+          {
+            headers: { Authorization: `Bearer ${authContext.token}` },
+            signal: controller.signal,
+          }
         );
         if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
         const orderData = res.data;
 
         if (orderData.paymentState === 'FINALIZED' || orderData.status === 'PAID') {
           await fetchCart();
-          if (navigateOnFinal) {
+          if (navigateOnFinal && isMountedRef.current && isAuthContextCurrent(authContext)) {
             navigate(`/order-success?orderId=${encodeURIComponent(orderData.orderId)}`, {
               state: { orderId: orderData.orderId },
             });
@@ -255,23 +437,27 @@ export default function Checkout() {
         }
         return orderData;
       } catch (err) {
-        if (!isMountedRef.current) return null;
+        if (isCanceledError(err) || !isMountedRef.current) return null;
         handleCheckoutUnauthorized(err, authContext);
         return null;
+      } finally {
+        if (orderStatusAbortRef.current === controller) {
+          orderStatusAbortRef.current = null;
+        }
       }
     },
     [fetchCart, handleCheckoutUnauthorized, navigate]
   );
 
-  // Auto-poll briefly when payment verification is pending
   useEffect(() => {
     if (statusNotice?.kind !== 'pending_verification' || !statusNotice?.orderId) {
       return undefined;
     }
     let polls = 0;
-    const pollTimer = setInterval(async () => {
+    const targetOrderId = statusNotice.orderId;
+    pollTimerRef.current = setInterval(async () => {
       polls += 1;
-      const updated = await syncOrderStatus(statusNotice.orderId);
+      const updated = await syncOrderStatus(targetOrderId);
       if (
         polls >= 5 ||
         !updated ||
@@ -279,19 +465,418 @@ export default function Checkout() {
         updated.paymentState === 'MANUAL_RESOLUTION_REQUIRED' ||
         updated.paymentState === 'EXPIRED'
       ) {
-        clearInterval(pollTimer);
+        if (pollTimerRef.current) {
+          clearInterval(pollTimerRef.current);
+          pollTimerRef.current = null;
+        }
       }
     }, 3000);
-    return () => clearInterval(pollTimer);
+    return () => {
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
   }, [statusNotice, syncOrderStatus]);
 
+  const quoteSummary = useMemo(
+    () => buildCheckoutQuoteFromCart(cart, FIXED_SHIPPING_PAISE),
+    [cart]
+  );
+
+  const formValidation = useMemo(() => {
+    const ship = validateShippingAddressForm(formValues);
+    const shouldValidateLabel =
+      (formPurpose === 'edit_saved' && editActionMode === 'update_saved') ||
+      (formPurpose !== 'edit_saved' && saveToBookDraft);
+    const lbl = shouldValidateLabel
+      ? validateAddressLabelFields({ labelType, customLabel })
+      : { isValid: true, errors: {} };
+    return {
+      isValid: ship.isValid && lbl.isValid,
+      errors: { ...ship.errors, ...lbl.errors },
+      sanitized: ship.sanitized,
+    };
+  }, [customLabel, editActionMode, formPurpose, formValues, labelType, saveToBookDraft]);
+
+  const atAddressLimit = savedAddresses.length >= maxAddresses;
+
+  // Determine the single authoritative delivery destination ready for payment (if any)
+  const effectiveDelivery = useMemo(() => {
+    if (addressView === 'summary') {
+      if (selectedSource === 'saved' && selectedAddress?.shippingAddress) {
+        const check = validateShippingAddressForm(selectedAddress.shippingAddress);
+        return {
+          ready: check.isValid,
+          sanitized: check.sanitized,
+          source: 'saved',
+        };
+      }
+      if (selectedSource === 'one_time' && confirmedOneTimeAddress) {
+        const check = validateShippingAddressForm(confirmedOneTimeAddress);
+        return {
+          ready: check.isValid,
+          sanitized: check.sanitized,
+          source: 'one_time',
+        };
+      }
+    }
+
+    if (
+      addressView === 'form' &&
+      (formPurpose === 'new_empty' || formPurpose === 'new_unavailable') &&
+      !saveToBookDraft
+    ) {
+      const check = validateShippingAddressForm(formValues);
+      return {
+        ready: check.isValid,
+        sanitized: check.sanitized,
+        source: 'one_time_inline',
+      };
+    }
+
+    return {
+      ready: false,
+      sanitized: sanitizeShippingAddressInput({}),
+      source: 'pending',
+    };
+  }, [
+    addressView,
+    confirmedOneTimeAddress,
+    formPurpose,
+    formValues,
+    saveToBookDraft,
+    selectedAddress,
+    selectedSource,
+  ]);
+
+  const requestSignature = useMemo(() => {
+    return JSON.stringify({
+      address: effectiveDelivery.sanitized,
+      quote: quoteSummary.expectedQuote,
+    });
+  }, [effectiveDelivery.sanitized, quoteSummary.expectedQuote]);
+
+  const getIdempotencyKeyForCurrentPayload = useCallback(() => {
+    if (
+      idempotencyStateRef.current.signature === requestSignature &&
+      idempotencyStateRef.current.key
+    ) {
+      return idempotencyStateRef.current.key;
+    }
+    const nextKey = `chk_${crypto.randomUUID()}`;
+    idempotencyStateRef.current = {
+      signature: requestSignature,
+      key: nextKey,
+    };
+    return nextKey;
+  }, [requestSignature]);
+
+  // --- Address Book Interactive Transitions ---
+  const snapshotPreviousSelection = () => {
+    previousSelectionRef.current = {
+      addressView,
+      selectedSource,
+      selectedAddress,
+      confirmedOneTimeAddress,
+    };
+  };
+
+  const restorePreviousSelection = () => {
+    const prev = previousSelectionRef.current;
+    previousSelectionRef.current = null;
+    if (prev && (prev.selectedAddress || prev.confirmedOneTimeAddress)) {
+      setAddressView(prev.addressView === 'form' ? 'summary' : prev.addressView);
+      setSelectedSource(prev.selectedSource);
+      setSelectedAddress(prev.selectedAddress);
+      setConfirmedOneTimeAddress(prev.confirmedOneTimeAddress);
+    } else if (savedAddresses.length > 0) {
+      setAddressView('summary');
+      setSelectedSource('saved');
+      setSelectedAddress(savedAddresses[0]);
+      setConfirmedOneTimeAddress(null);
+    } else {
+      setAddressView('form');
+      setFormPurpose(addressLoadState === 'error' ? 'new_unavailable' : 'new_empty');
+      setSelectedSource('none');
+      setSelectedAddress(null);
+      setSaveToBookDraft(false);
+    }
+    setEditingSavedAddress(null);
+    setEditActionMode('one_time');
+    setFormError('');
+    setUncertainAddressSave(false);
+    setStaleFormConflict(null);
+    setFormTouched({});
+  };
+
+  const handleOpenPicker = () => {
+    hasUserInteractedRef.current = true;
+    setAddressConflict(null);
+    setAddressSuccessNotice('');
+    setShowAllSavedAddresses(true);
+    setAddressView('summary');
+  };
+
+  const handleSelectSavedAddress = (entry) => {
+    hasUserInteractedRef.current = true;
+    setSelectedSource('saved');
+    setSelectedAddress(entry);
+    setAddressConflict(null);
+    setAddressSuccessNotice('');
+    setAddressView('summary');
+  };
+
+  const handleSelectOneTimeAddress = () => {
+    if (!confirmedOneTimeAddress) return;
+    hasUserInteractedRef.current = true;
+    setSelectedSource('one_time');
+    setAddressConflict(null);
+    setAddressSuccessNotice('');
+    setAddressView('summary');
+  };
+
+  const handleOpenNewAddressForm = () => {
+    hasUserInteractedRef.current = true;
+    if (addressView !== 'picker') {
+      snapshotPreviousSelection();
+    }
+    setEditingSavedAddress(null);
+    setEditActionMode('one_time');
+    setFormPurpose('new_other');
+    setFormValues({ ...EMPTY_SHIPPING_ADDRESS });
+    setLabelType('OTHER');
+    setCustomLabel('');
+    setSaveToBookDraft(false);
+    setMakeDefaultDraft(false);
+    setFormTouched({});
+    setFormError('');
+    setUncertainAddressSave(false);
+    setStaleFormConflict(null);
+    setAddressConflict(null);
+    setAddressSuccessNotice('');
+    setAddressView('form');
+    setTimeout(() => firstInputRef.current?.focus(), 0);
+  };
+
+  const handleOpenEditAddress = (entry = selectedAddress) => {
+    hasUserInteractedRef.current = true;
+    snapshotPreviousSelection();
+    setAddressConflict(null);
+    setAddressSuccessNotice('');
+    setFormError('');
+    setUncertainAddressSave(false);
+    setStaleFormConflict(null);
+    setFormTouched({});
+
+    if (entry) {
+      setEditingSavedAddress(entry);
+      setFormPurpose('edit_saved');
+      setEditActionMode('one_time'); // Default strictly to "Use for this order only"
+      setFormValues(normalizeShippingFieldsForForm(entry.shippingAddress));
+      setLabelType(entry.labelType || 'HOME');
+      setCustomLabel(entry.labelType === 'OTHER' ? entry.customLabel || '' : '');
+      setSaveToBookDraft(false);
+      setMakeDefaultDraft(false);
+    } else {
+      setEditingSavedAddress(null);
+      setFormPurpose(savedAddresses.length > 0 ? 'new_other' : 'new_empty');
+      setEditActionMode('one_time');
+      setFormValues(normalizeShippingFieldsForForm(confirmedOneTimeAddress || EMPTY_SHIPPING_ADDRESS));
+      setLabelType('HOME');
+      setCustomLabel('');
+      setSaveToBookDraft(false);
+      setMakeDefaultDraft(savedAddresses.length === 0);
+    }
+    setAddressView('form');
+    setTimeout(() => firstInputRef.current?.focus(), 0);
+  };
+
+  const handleFormFieldChange = (field, value) => {
+    hasUserInteractedRef.current = true;
+    setFormValues((prev) => ({ ...prev, [field]: value }));
+    setFormTouched((prev) => ({ ...prev, [field]: true }));
+    if (formError) setFormError('');
+    if (uncertainAddressSave) setUncertainAddressSave(false);
+  };
+
+  const handleContinueWithoutSaving = () => {
+    const check = validateShippingAddressForm(formValues);
+    setFormTouched({ ...ALL_ADDRESS_TOUCHED });
+    if (!check.isValid) {
+      setFormError('Please fix the highlighted delivery details to continue without saving.');
+      return;
+    }
+    hasUserInteractedRef.current = true;
+    setConfirmedOneTimeAddress(check.sanitized);
+    setSelectedSource('one_time');
+    setSelectedAddress(null);
+    setEditingSavedAddress(null);
+    setEditActionMode('one_time');
+    setSaveToBookDraft(false);
+    setMakeDefaultDraft(false);
+    setFormError('');
+    setUncertainAddressSave(false);
+    setStaleFormConflict(null);
+    setAddressConflict(null);
+    setAddressSuccessNotice('Using this address for this order only (not saved to your account).');
+    setAddressView('summary');
+  };
+
+  const handleConfirmFormAddress = async () => {
+    if (inFlightAddressSaveRef.current || isSavingAddress) return;
+    hasUserInteractedRef.current = true;
+    setFormTouched({ ...ALL_ADDRESS_TOUCHED });
+    setFormError('');
+    setAddressSuccessNotice('');
+
+    const isSavingNew = formPurpose !== 'edit_saved' && saveToBookDraft;
+    const isUpdatingExisting = formPurpose === 'edit_saved' && editActionMode === 'update_saved';
+
+    // One-time confirmation (no API write, never alters account default or saved address)
+    if (!isSavingNew && !isUpdatingExisting) {
+      const check = validateShippingAddressForm(formValues);
+      if (!check.isValid) {
+        setFormError('Please fix the highlighted delivery details.');
+        return;
+      }
+      setConfirmedOneTimeAddress(check.sanitized);
+      setSelectedSource('one_time');
+      setSelectedAddress(null);
+      setEditingSavedAddress(null);
+      setAddressConflict(null);
+      setAddressSuccessNotice('Using these delivery details for this order only.');
+      setAddressView('summary');
+      return;
+    }
+
+    // Opted-in save or update BEFORE payment (independent of POST /payments/checkout)
+    const built = buildSaveAddressPayload({
+      shippingAddress: formValues,
+      labelType,
+      customLabel,
+      isDefault: isUpdatingExisting
+        ? makeDefaultDraft
+          ? true
+          : undefined
+        : savedAddresses.length === 0
+          ? true
+          : makeDefaultDraft,
+      expectedVersion: isUpdatingExisting ? editingSavedAddress?.version : undefined,
+      isUpdate: isUpdatingExisting,
+    });
+
+    if (!built.isValid) {
+      setFormError('Please fix the highlighted address or label details before saving.');
+      return;
+    }
+
+    const authContext = captureAuthRequestContext();
+    if (!authContext.token) {
+      onSessionExpired(SESSION_EXPIRED_MESSAGE);
+      return;
+    }
+
+    abortRef(addressSaveAbortRef);
+    const controller = new AbortController();
+    addressSaveAbortRef.current = controller;
+    const seq = ++addressSaveSeqRef.current;
+    inFlightAddressSaveRef.current = true;
+    setIsSavingAddress(true);
+
+    try {
+      const data = isUpdatingExisting
+        ? await updateSavedAddress({
+            token: authContext.token,
+            id: editingSavedAddress.id,
+            payload: built.payload,
+            signal: controller.signal,
+          })
+        : await createSavedAddress({
+            token: authContext.token,
+            payload: built.payload,
+            signal: controller.signal,
+          });
+
+      if (!isMountedRef.current || seq !== addressSaveSeqRef.current || !isAuthContextCurrent(authContext)) {
+        return;
+      }
+
+      const nextList = Array.isArray(data?.addresses)
+        ? sortSavedAddresses(data.addresses)
+        : savedAddresses;
+      const savedEntry = data?.address || null;
+      setSavedAddresses(nextList);
+      if (data?.maxAddresses) {
+        setMaxAddresses(Number(data.maxAddresses));
+      }
+      setAddressLoadState('ready');
+      setAddressLoadError('');
+
+      if (savedEntry) {
+        setSelectedSource('saved');
+        setSelectedAddress(savedEntry);
+        setConfirmedOneTimeAddress(null);
+      }
+      setEditingSavedAddress(null);
+      setEditActionMode('one_time');
+      setSaveToBookDraft(false);
+      setMakeDefaultDraft(false);
+      setFormError('');
+      setUncertainAddressSave(false);
+      setStaleFormConflict(null);
+      setAddressConflict(null);
+      setAddressSuccessNotice(
+        isUpdatingExisting
+          ? 'Saved address updated in your account. Review your order and click Pay when ready.'
+          : 'Address saved to your account. Review your order and click Pay when ready.'
+      );
+      setAddressView('summary');
+    } catch (err) {
+      if (isCanceledError(err)) return;
+      const classified = classifyAddressApiError(err, 'Could not save this address right now.');
+      if (!isMountedRef.current || seq !== addressSaveSeqRef.current) return;
+      if (classified.kind === 'unauthenticated') {
+        handleCheckoutUnauthorized(err, authContext);
+        return;
+      }
+      if (!isAuthContextCurrent(authContext)) return;
+
+      if (classified.kind === 'conflict' && classified.code === 'ADDRESS_STALE' && classified.latestAddress) {
+        setStaleFormConflict(classified.latestAddress);
+        setFormError(classified.message);
+      } else if (classified.kind === 'conflict' && classified.code === 'ADDRESS_LIMIT_REACHED') {
+        setFormError(classified.message);
+        void loadAddressBook({ preserveUserState: true });
+      } else if (classified.kind === 'not_found') {
+        setFormError(
+          'This saved address was removed in another tab or session. You can continue using these details for this order only.'
+        );
+        void loadAddressBook({ preserveUserState: true });
+      } else if (classified.kind === 'network') {
+        setUncertainAddressSave(true);
+        setFormError(
+          'We could not confirm whether your address was saved due to a connection interruption. Refresh saved addresses before retrying, or continue without saving.'
+        );
+      } else {
+        setFormError(classified.message);
+      }
+    } finally {
+      if (addressSaveAbortRef.current === controller) {
+        addressSaveAbortRef.current = null;
+      }
+      if (isMountedRef.current && seq === addressSaveSeqRef.current) {
+        inFlightAddressSaveRef.current = false;
+        setIsSavingAddress(false);
+      }
+    }
+  };
+
   const openRazorpayCheckout = useCallback(
-    (orderResponseData, capturedAuthContext) => {
-      const capturedSessionToken = capturedAuthContext?.token || capturedAuthContext;
-      const authContext =
-        typeof capturedAuthContext === 'object' && capturedAuthContext?.token
-          ? capturedAuthContext
-          : captureAuthRequestContext(capturedSessionToken);
+    (orderResponseData, authContext) => {
+      if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
+        return;
+      }
 
       if (!window.Razorpay) {
         toast.error('Payment gateway script is currently unavailable.');
@@ -323,7 +908,6 @@ export default function Checkout() {
         order_id: orderResponseData.rzpOrderId,
 
         handler: async function (paymentResponse) {
-          // Guard against stale callbacks after session change or unmount
           if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
             return;
           }
@@ -353,6 +937,7 @@ export default function Checkout() {
 
             if (verifyRes.status === 200 && verifyRes.data?.finalized) {
               await fetchCart();
+              if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
               navigate(`/order-success?orderId=${encodeURIComponent(orderResponseData.orderId)}`, {
                 state: { orderId: orderResponseData.orderId },
               });
@@ -373,16 +958,10 @@ export default function Checkout() {
               return;
             }
           } catch (verificationError) {
-            if (!isMountedRef.current) {
-              return;
-            }
+            if (!isMountedRef.current) return;
             const authOutcome = handleCheckoutUnauthorized(verificationError, authContext);
-            if (authOutcome.expired || authOutcome.stale) {
-              return;
-            }
-            if (!isAuthContextCurrent(authContext)) {
-              return;
-            }
+            if (authOutcome.expired || authOutcome.stale) return;
+            if (!isAuthContextCurrent(authContext)) return;
 
             const status = verificationError?.response?.status;
             const data = verificationError?.response?.data || {};
@@ -428,8 +1007,6 @@ export default function Checkout() {
               return;
             }
 
-            // Network error, timeout, or 503 awaiting gateway confirmation:
-            // NEVER mislabel as invalid signature or failed payment!
             setStatusNotice({
               kind: 'pending_verification',
               title: 'Payment verification pending',
@@ -441,13 +1018,12 @@ export default function Checkout() {
             setIsProcessingPayment(false);
             inFlightSubmitRef.current = false;
             await syncOrderStatus(orderResponseData.orderId);
-            return;
           }
         },
 
         modal: {
           ondismiss: () => {
-            if (!isMountedRef.current || localStorage.getItem('token') !== capturedSessionToken) {
+            if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
               return;
             }
             setIsProcessingPayment(false);
@@ -459,7 +1035,7 @@ export default function Checkout() {
                 'You closed the Razorpay window before completing payment. Your checkout reservation remains held until expiry — you can resume payment below.',
               orderId: orderResponseData.orderId,
             });
-            loadActiveCheckout();
+            void loadActiveCheckout();
           },
         },
         theme: { color: '#5C5140' },
@@ -467,13 +1043,12 @@ export default function Checkout() {
 
       const razorpayInstance = new window.Razorpay(razorpayOptions);
       razorpayInstance.on('payment.failed', function (failedResponse) {
-        if (!isMountedRef.current || localStorage.getItem('token') !== capturedSessionToken) {
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
           return;
         }
         setIsProcessingPayment(false);
         inFlightSubmitRef.current = false;
-        const failureReason =
-          failedResponse?.error?.description || 'Payment attempt failed.';
+        const failureReason = failedResponse?.error?.description || 'Payment attempt failed.';
         navigate(
           `/order-failed?orderId=${encodeURIComponent(orderResponseData.orderId)}&reason=payment_failed`,
           {
@@ -491,24 +1066,26 @@ export default function Checkout() {
   );
 
   const handlePaymentSubmission = async () => {
-    if (inFlightSubmitRef.current || isProcessingPayment) return;
+    if (inFlightSubmitRef.current || isProcessingPayment || isVerifyingBeforePay || isSavingAddress) {
+      return;
+    }
 
-    setTouchedFields({
-      recipientName: true,
-      phone: true,
-      flat: true,
-      building: true,
-      pin: true,
-      city: true,
-      state: true,
-    });
+    if (activeOrder) {
+      toast.error('Please resume or refresh your active pending checkout above.');
+      return;
+    }
+
+    if (addressView === 'form' && (formPurpose === 'new_empty' || formPurpose === 'new_unavailable')) {
+      setFormTouched({ ...ALL_ADDRESS_TOUCHED });
+    }
 
     if (quoteSummary.hasUnavailableItems) {
       toast.error('Please remove unavailable items from your basket first.');
       return;
     }
-    if (!addressValidation.isValid) {
-      toast.error('Please fix the highlighted shipping details.');
+
+    if (!effectiveDelivery.ready) {
+      toast.error('Please confirm your delivery address before paying.');
       return;
     }
 
@@ -519,26 +1096,102 @@ export default function Checkout() {
       return;
     }
 
-    inFlightSubmitRef.current = true;
+    let shippingPayload = sanitizeShippingAddressInput(effectiveDelivery.sanitized);
+
+    // Before a fresh checkout using a saved selection, confirm it is still current
+    if (effectiveDelivery.source === 'saved' && selectedAddress) {
+      inFlightSubmitRef.current = true;
+      setIsVerifyingBeforePay(true);
+      setAddressConflict(null);
+      try {
+        const latestData = await listSavedAddresses({ token: authContext.token });
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
+          return;
+        }
+        const latestList = sortSavedAddresses(latestData.addresses);
+        setSavedAddresses(latestList);
+        if (latestData.maxAddresses) {
+          setMaxAddresses(Number(latestData.maxAddresses));
+        }
+        setAddressLoadState('ready');
+        const matched = latestList.find((item) => item.id === selectedAddress.id);
+        if (!matched) {
+          setAddressConflict({
+            kind: 'deleted',
+            message:
+              'This saved address was removed in another tab or session. Choose another saved address or explicitly confirm using the displayed details for this order only.',
+            displayedAddress: shippingPayload,
+            latestAddress: null,
+          });
+          setIsVerifyingBeforePay(false);
+          inFlightSubmitRef.current = false;
+          return;
+        }
+        if (
+          matched.version !== selectedAddress.version ||
+          !areShippingAddressesEqual(matched.shippingAddress, selectedAddress.shippingAddress)
+        ) {
+          setAddressConflict({
+            kind: 'stale',
+            message:
+              'This saved address was updated in another tab or session. Review the latest saved details or explicitly confirm using the previously displayed details for this order only.',
+            displayedAddress: shippingPayload,
+            latestAddress: matched,
+          });
+          setIsVerifyingBeforePay(false);
+          inFlightSubmitRef.current = false;
+          return;
+        }
+        shippingPayload = sanitizeShippingAddressInput(matched.shippingAddress);
+      } catch (verifyErr) {
+        if (!isMountedRef.current) return;
+        const authOutcome = handleCheckoutUnauthorized(verifyErr, authContext);
+        if (authOutcome.expired || authOutcome.stale) return;
+        if (!isAuthContextCurrent(authContext)) return;
+        setAddressConflict({
+          kind: 'verify_failed',
+          message:
+            'We could not verify whether your selected saved address is still up to date. Retry verification or explicitly confirm using the displayed details for this order only.',
+          displayedAddress: shippingPayload,
+          latestAddress: null,
+        });
+        setIsVerifyingBeforePay(false);
+        inFlightSubmitRef.current = false;
+        return;
+      }
+      setIsVerifyingBeforePay(false);
+    } else {
+      inFlightSubmitRef.current = true;
+    }
+
     setIsProcessingPayment(true);
     setStatusNotice(null);
 
+    abortRef(checkoutAbortRef);
+    const controller = new AbortController();
+    checkoutAbortRef.current = controller;
+
     try {
       const idempotencyKey = getIdempotencyKeyForCurrentPayload();
+      // Submit strictly the validated shippingAddress — never label/save/default metadata
       const { data: orderResponseData } = await axios.post(
         `${backendUrl}/payments/checkout`,
         {
-          shippingAddress: addressValidation.sanitized,
+          shippingAddress: shippingPayload,
           idempotencyKey,
           expectedQuote: quoteSummary.expectedQuote,
         },
-        { headers: { Authorization: `Bearer ${authContext.token}` } }
+        {
+          headers: { Authorization: `Bearer ${authContext.token}` },
+          signal: controller.signal,
+        }
       );
 
       if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
 
       if (orderResponseData.alreadyFinalized || orderResponseData.paymentState === 'FINALIZED') {
         await fetchCart();
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
         navigate(`/order-success?orderId=${encodeURIComponent(orderResponseData.orderId)}`, {
           state: { orderId: orderResponseData.orderId },
         });
@@ -546,13 +1199,14 @@ export default function Checkout() {
       }
 
       setActiveOrder(orderResponseData);
+      if (!orderResponseData.shippingAddress && orderResponseData.orderId) {
+        void hydrateOrderSnapshotAddress(orderResponseData.orderId);
+      }
       openRazorpayCheckout(orderResponseData, authContext);
     } catch (checkoutError) {
-      if (!isMountedRef.current) return;
+      if (isCanceledError(checkoutError) || !isMountedRef.current) return;
       const authOutcome = handleCheckoutUnauthorized(checkoutError, authContext);
-      if (authOutcome.expired || authOutcome.stale) {
-        return;
-      }
+      if (authOutcome.expired || authOutcome.stale) return;
       if (!isAuthContextCurrent(authContext)) return;
 
       const status = checkoutError?.response?.status;
@@ -560,6 +1214,7 @@ export default function Checkout() {
 
       if (status === 409 && errData.code === 'BASKET_CHANGED') {
         await fetchCart();
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
         setStatusNotice({
           kind: 'basket_changed',
           title: 'Basket or price updated',
@@ -589,6 +1244,10 @@ export default function Checkout() {
       }
       setIsProcessingPayment(false);
       inFlightSubmitRef.current = false;
+    } finally {
+      if (checkoutAbortRef.current === controller) {
+        checkoutAbortRef.current = null;
+      }
     }
   };
 
@@ -609,12 +1268,19 @@ export default function Checkout() {
       const data = res.data;
       if (data.alreadyFinalized || data.paymentState === 'FINALIZED') {
         await fetchCart();
+        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
         navigate(`/order-success?orderId=${encodeURIComponent(data.orderId)}`, {
           state: { orderId: data.orderId },
         });
         return;
       }
-      setActiveOrder(data);
+      setActiveOrder((prev) => ({
+        ...data,
+        shippingAddress: data.shippingAddress || prev?.shippingAddress || null,
+      }));
+      if (!data.shippingAddress && data.orderId) {
+        void hydrateOrderSnapshotAddress(data.orderId);
+      }
       setStatusNotice(null);
       if (data.rzpOrderId && data.paymentState === 'AWAITING_PAYMENT') {
         openRazorpayCheckout(data, authContext);
@@ -625,9 +1291,7 @@ export default function Checkout() {
     } catch (err) {
       if (!isMountedRef.current) return;
       const authOutcome = handleCheckoutUnauthorized(err, authContext);
-      if (authOutcome.expired || authOutcome.stale) {
-        return;
-      }
+      if (authOutcome.expired || authOutcome.stale) return;
       if (!isAuthContextCurrent(authContext)) return;
       const errData = err?.response?.data || {};
       const msg = errData?.message || 'Unable to recover checkout right now.';
@@ -655,47 +1319,6 @@ export default function Checkout() {
     openRazorpayCheckout(activeOrder, authContext);
   };
 
-  const handleFieldChange = (field, value) => {
-    setShippingAddress((prev) => ({ ...prev, [field]: value }));
-    setTouchedFields((prev) => ({ ...prev, [field]: true }));
-  };
-
-  if (sessionExpiredMessage) {
-    return (
-      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
-        <Navbar />
-        <main className="flex-1 flex items-center justify-center px-4 py-16">
-          <section
-            role="alert"
-            className="max-w-lg w-full rounded-2xl border border-[#DBD0BC] bg-white p-6 sm:p-8 text-center shadow-xs"
-          >
-            <h1 className="font-instrument text-[32px] text-[#3A332B] leading-tight">
-              Session Expired
-            </h1>
-            <p className="font-inter text-sm text-[#5C5140] mt-3 leading-relaxed">
-              {sessionExpiredMessage}
-            </p>
-            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
-              <Link
-                to="/signin?redirect=%2Fcheckout"
-                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors"
-              >
-                Sign in again
-              </Link>
-              <Link
-                to="/dashboard"
-                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors"
-              >
-                Back to Shop
-              </Link>
-            </div>
-          </section>
-        </main>
-        <Footer />
-      </div>
-    );
-  }
-
   if (cart.length === 0 && !activeOrder) {
     return (
       <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
@@ -718,10 +1341,25 @@ export default function Checkout() {
     );
   }
 
+  const isSavingOptIn =
+    (formPurpose === 'edit_saved' && editActionMode === 'update_saved') ||
+    (formPurpose !== 'edit_saved' && saveToBookDraft);
+  const showExplicitFormButton =
+    formPurpose === 'new_other' || formPurpose === 'edit_saved' || isSavingOptIn;
+  const controlsDisabled = isProcessingPayment || isVerifyingBeforePay || isSavingAddress;
+
+  const payDisabled =
+    Boolean(activeOrder) ||
+    controlsDisabled ||
+    !effectiveDelivery.ready ||
+    quoteSummary.hasUnavailableItems ||
+    cart.length === 0 ||
+    Boolean(addressConflict);
+
   return (
     <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] font-inter flex flex-col">
       <Navbar />
-      <main className="flex-1 w-full max-w-[1140px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      <main className="flex-1 w-full max-w-[1140px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 min-w-0">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
           <div>
             <h1 className="font-instrument text-3xl sm:text-4xl text-[#3A332B]">Checkout</h1>
@@ -747,15 +1385,15 @@ export default function Checkout() {
             }`}
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <p className="font-semibold">{statusNotice.title}</p>
                 <p className="text-xs mt-1 opacity-90">{statusNotice.message}</p>
               </div>
               {statusNotice.orderId && (
                 <button
                   type="button"
-                  onClick={() => syncOrderStatus(statusNotice.orderId)}
-                  className="px-3.5 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer"
+                  onClick={() => void syncOrderStatus(statusNotice.orderId)}
+                  className="px-3.5 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer shrink-0"
                 >
                   Check Order Status
                 </button>
@@ -768,7 +1406,7 @@ export default function Checkout() {
         {activeOrder && (
           <div
             data-testid="active-checkout-banner"
-            className="mb-6 p-4 sm:p-5 rounded-xl bg-white border border-[#DBD0BC] shadow-xs"
+            className="mb-6 p-4 sm:p-5 rounded-xl bg-white border border-[#DBD0BC] shadow-xs space-y-4"
           >
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="min-w-0">
@@ -787,7 +1425,7 @@ export default function Checkout() {
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-[#5C5140]/80 mt-1 truncate">
+                <p className="text-xs text-[#5C5140]/80 mt-1 [overflow-wrap:anywhere]">
                   Order ID: <span className="font-mono">{activeOrder.orderId}</span> · Total:{' '}
                   <strong className="text-[#3A332B]">
                     {formatPaiseToInr(activeOrder.amountPaise ?? priceToPaise(activeOrder.amount))}
@@ -819,189 +1457,446 @@ export default function Checkout() {
                 )}
                 <button
                   type="button"
-                  onClick={() => syncOrderStatus(activeOrder.orderId)}
+                  onClick={() => void syncOrderStatus(activeOrder.orderId)}
                   className="px-3.5 py-2 rounded-lg border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] text-xs font-medium hover:bg-[#E8E1D3] cursor-pointer"
                 >
                   Refresh Status
                 </button>
               </div>
             </div>
+
+            {activeOrder.shippingAddress ? (
+              <div
+                data-testid="active-order-shipping-snapshot"
+                className="rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 p-3.5"
+              >
+                <CheckoutAddressSummaryBlock
+                  heading="Confirmed Delivery Address for This Pending Order"
+                  shippingAddress={activeOrder.shippingAddress}
+                />
+                <p className="text-[11px] text-[#5C5140]/80 mt-2">
+                  Changing your saved addresses will not alter this pending order. Resume or refresh
+                  this order to continue.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-[#5C5140]/80 rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 p-3">
+                Loading the delivery address stored on this pending order...
+              </p>
+            )}
           </div>
         )}
 
-        <div className="flex flex-col lg:flex-row gap-8 items-start">
-          {/* LEFT COLUMN: Manual Shipping Form */}
-          <section className="flex-1 w-full bg-white p-6 sm:p-8 rounded-2xl border border-[#E8E1D3] shadow-xs">
-            <h2 className="font-instrument text-2xl text-[#3A332B] mb-5">Shipping Details</h2>
-
-            <div className="flex flex-col gap-4">
-              <div>
-                <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                  Recipient Full Name *
-                </label>
-                <input
-                  required
-                  name="recipientName"
-                  placeholder="Full name for delivery"
-                  value={shippingAddress.recipientName}
-                  onChange={(e) => handleFieldChange('recipientName', e.target.value)}
-                  className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                />
-                {touchedFields.recipientName && addressValidation.errors.recipientName && (
-                  <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.recipientName}</p>
-                )}
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-4">
-                <div className="w-full sm:w-1/3">
-                  <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                    Flat / Floor No. *
-                  </label>
-                  <input
-                    required
-                    name="flat"
-                    placeholder="e.g. 12A"
-                    value={shippingAddress.flat}
-                    onChange={(e) => handleFieldChange('flat', e.target.value)}
-                    className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                  />
-                  {touchedFields.flat && addressValidation.errors.flat && (
-                    <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.flat}</p>
-                  )}
-                </div>
-
-                <div className="flex-1">
-                  <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                    Building / Street Name *
-                  </label>
-                  <input
-                    required
-                    name="building"
-                    placeholder="Building, Society, or Street"
-                    value={shippingAddress.building}
-                    onChange={(e) => handleFieldChange('building', e.target.value)}
-                    className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                  />
-                  {touchedFields.building && addressValidation.errors.building && (
-                    <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.building}</p>
-                  )}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                  Landmark / Area (Optional)
-                </label>
-                <input
-                  name="line2"
-                  placeholder="Additional address details"
-                  value={shippingAddress.line2}
-                  onChange={(e) => handleFieldChange('line2', e.target.value)}
-                  className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-4">
-                <div className="w-full sm:w-36 shrink-0">
-                  <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                    6-Digit PIN Code *
-                  </label>
-                  <input
-                    required
-                    name="pin"
-                    maxLength={6}
-                    inputMode="numeric"
-                    placeholder="400001"
-                    value={shippingAddress.pin}
-                    onChange={(e) => handleFieldChange('pin', e.target.value.replace(/\D/g, ''))}
-                    className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                  />
-                  {touchedFields.pin && addressValidation.errors.pin && (
-                    <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.pin}</p>
-                  )}
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                    City *
-                  </label>
-                  <input
-                    required
-                    name="city"
-                    list="indian-cities"
-                    placeholder="City"
-                    value={shippingAddress.city}
-                    onChange={(e) => handleFieldChange('city', e.target.value)}
-                    className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none"
-                  />
-                  <datalist id="indian-cities">
-                    {majorIndianCities.map((city) => (
-                      <option key={city} value={city} />
-                    ))}
-                  </datalist>
-                  {touchedFields.city && addressValidation.errors.city && (
-                    <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.city}</p>
-                  )}
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                    State / UT *
-                  </label>
-                  <select
-                    name="state"
-                    value={shippingAddress.state}
-                    onChange={(e) => handleFieldChange('state', e.target.value)}
-                    className="w-full p-3 bg-[#FFF9EE] border border-[#DBD0BC] rounded-lg text-sm text-[#3A332B] focus:border-[#5C5140] focus:outline-none cursor-pointer"
-                  >
-                    <option value="">Select State</option>
-                    {INDIAN_STATES_AND_UTS.map((state) => (
-                      <option key={state} value={state}>
-                        {state}
-                      </option>
-                    ))}
-                  </select>
-                  {touchedFields.state && addressValidation.errors.state && (
-                    <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.state}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="border-t border-[#E8E1D3] pt-4 mt-1">
-                <label className="block text-xs font-medium text-[#5C5140] mb-1.5">
-                  Mobile Contact Number *
-                </label>
-                <div className="flex gap-3">
-                  <span className="px-3.5 py-3 bg-[#FAF4E8] border border-[#DBD0BC] rounded-lg text-sm text-[#5C5140] select-none shrink-0">
-                    +91
-                  </span>
-                  <input
-                    required
-                    name="phone"
-                    maxLength={10}
-                    inputMode="numeric"
-                    placeholder="10-digit mobile number"
-                    value={shippingAddress.phone}
-                    onChange={(e) => handleFieldChange('phone', e.target.value.replace(/\D/g, ''))}
-                    className={`flex-1 min-w-0 p-3 bg-[#FFF9EE] border rounded-lg text-sm text-[#3A332B] focus:outline-none transition-colors ${
-                      touchedFields.phone && addressValidation.errors.phone
-                        ? 'border-[#9A3424] focus:border-[#9A3424]'
-                        : 'border-[#DBD0BC] focus:border-[#5C5140]'
-                    }`}
-                  />
-                </div>
-                {touchedFields.phone && addressValidation.errors.phone && (
-                  <p className="text-xs text-[#9A3424] mt-1">{addressValidation.errors.phone}</p>
-                )}
-                <p className="text-[11px] text-[#5C5140]/70 mt-2">
-                  Shipping country: India (Standard flat-rate ₹50 delivery).
-                </p>
-              </div>
+        <div className="flex flex-col lg:flex-row gap-8 items-start min-w-0">
+          {/* LEFT COLUMN: Saved Addresses, Picker, Summary or Shared Delivery Form */}
+          <section
+            aria-labelledby="checkout-shipping-heading"
+            className="flex-1 w-full bg-white p-5 sm:p-8 rounded-2xl border border-[#E8E1D3] shadow-xs min-w-0"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
+              <h2 id="checkout-shipping-heading" className="font-instrument text-2xl text-[#3A332B]">
+                Shipping Details
+              </h2>
+              {addressLoadState === 'ready' && savedAddresses.length > 0 && addressView === 'form' && (
+                <button
+                  type="button"
+                  disabled={controlsDisabled}
+                  onClick={restorePreviousSelection}
+                  className="text-xs font-medium text-[#5C5140] underline underline-offset-2 hover:text-[#3A332B] cursor-pointer"
+                >
+                  Back to saved addresses
+                </button>
+              )}
             </div>
+
+            {addressSuccessNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-4 rounded-xl border border-[#C6DEC8] bg-[#EEF5EE] px-4 py-2.5 text-xs sm:text-sm text-[#2F5233]"
+              >
+                {addressSuccessNotice}
+              </div>
+            )}
+
+            {/* Service Unavailable Banner (never fakes an empty address book) */}
+            {addressLoadState === 'error' && (
+              <div
+                role="alert"
+                data-testid="checkout-address-unavailable"
+                className="mb-4 rounded-xl border border-[#E8D2A6] bg-[#FDF5E6] p-3.5 text-xs sm:text-sm text-[#6B4A00] flex flex-wrap items-center justify-between gap-3"
+              >
+                <p className="min-w-0 flex-1">
+                  Saved addresses could not be loaded right now ({addressLoadError}). You can still
+                  enter a one-time delivery address below to check out.
+                </p>
+                <button
+                  type="button"
+                  disabled={controlsDisabled}
+                  onClick={() => void loadAddressBook({ preserveUserState: hasUserInteractedRef.current })}
+                  className="px-3.5 py-1.5 rounded-lg border border-[#5C5140] bg-white text-[#3A332B] text-xs font-medium hover:bg-[#FAF4E8] cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {/* Stale / Deleted / Verification Conflict Banner before checkout */}
+            {addressConflict && (
+              <div
+                role="alert"
+                data-testid="checkout-address-conflict"
+                className="mb-5 rounded-xl border border-[#E8BEB7] bg-[#FCECE9] p-4 space-y-3"
+              >
+                <p className="text-sm font-semibold text-[#9A3424]">Please review your delivery address</p>
+                <p className="text-xs sm:text-sm text-[#9A3424]/95 leading-relaxed">
+                  {addressConflict.message}
+                </p>
+
+                {addressConflict.kind === 'stale' && addressConflict.latestAddress && (
+                  <div className="rounded-lg border border-[#DBD0BC] bg-white p-3">
+                    <CheckoutAddressSummaryBlock
+                      heading={`Latest Saved Version (${formatAddressLabel(addressConflict.latestAddress)})`}
+                      shippingAddress={addressConflict.latestAddress.shippingAddress}
+                    />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  {addressConflict.kind === 'stale' && addressConflict.latestAddress && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSavedAddress(addressConflict.latestAddress)}
+                      className="px-3.5 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer"
+                    >
+                      Use latest saved address
+                    </button>
+                  )}
+                  {addressConflict.kind === 'verify_failed' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAddressConflict(null);
+                        void handlePaymentSubmission();
+                      }}
+                      className="px-3.5 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer"
+                    >
+                      Retry verification
+                    </button>
+                  )}
+                  {savedAddresses.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleOpenPicker}
+                      className="px-3.5 py-2 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] text-xs font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                    >
+                      Choose another address
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmedOneTimeAddress(addressConflict.displayedAddress);
+                      setSelectedSource('one_time');
+                      setSelectedAddress(null);
+                      setAddressConflict(null);
+                      setAddressView('summary');
+                      setAddressSuccessNotice(
+                        'Confirmed displayed details for this order only. Click Pay when ready.'
+                      );
+                    }}
+                    className="px-3.5 py-2 rounded-lg border border-[#9A3424]/40 bg-white text-[#9A3424] text-xs font-medium hover:bg-[#FDF5F3] cursor-pointer"
+                  >
+                    Use displayed details for this order only
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Loading State */}
+            {addressView === 'loading' && (
+              <div role="status" aria-live="polite" className="space-y-3">
+                <p className="text-xs text-[#5C5140]">Loading your saved delivery addresses...</p>
+                <div className="h-28 rounded-xl bg-[#FAF4E8] border border-[#E8E1D3] animate-pulse" />
+              </div>
+            )}
+
+            {/* Inline Radio-Card Address Selector (Baymard / Amazon / Myntra pattern) */}
+            {addressView === 'summary' &&
+              (savedAddresses.length > 0 || confirmedOneTimeAddress) && (
+                <CheckoutAddressSelector
+                  savedAddresses={savedAddresses}
+                  selectedSource={selectedSource}
+                  selectedAddress={selectedAddress}
+                  confirmedOneTimeAddress={confirmedOneTimeAddress}
+                  showAllSaved={showAllSavedAddresses}
+                  onToggleShowAll={() => setShowAllSavedAddresses((prev) => !prev)}
+                  onSelectSaved={handleSelectSavedAddress}
+                  onSelectOneTime={handleSelectOneTimeAddress}
+                  onEditSaved={(entry) => handleOpenEditAddress(entry)}
+                  onEditOneTime={() => handleOpenEditAddress(null)}
+                  onAddNew={handleOpenNewAddressForm}
+                  disabled={controlsDisabled}
+                />
+              )}
+
+            {/* Shared Delivery Address Form */}
+            {addressView === 'form' && (
+              <div data-testid="checkout-address-form" className="space-y-4 min-w-0">
+                <DeliveryAddressForm
+                  idPrefix="checkout-addr"
+                  value={formValues}
+                  errors={formValidation.errors}
+                  touched={formTouched}
+                  onChange={handleFormFieldChange}
+                  disabled={controlsDisabled}
+                  showLabelFields={isSavingOptIn}
+                  labelType={labelType}
+                  customLabel={customLabel}
+                  onLabelTypeChange={(next) => {
+                    hasUserInteractedRef.current = true;
+                    setLabelType(next);
+                    setFormTouched((prev) => ({ ...prev, labelType: true }));
+                  }}
+                  onCustomLabelChange={(next) => {
+                    hasUserInteractedRef.current = true;
+                    setCustomLabel(next);
+                    setFormTouched((prev) => ({ ...prev, customLabel: true }));
+                  }}
+                  firstInputRef={firstInputRef}
+                  errorBanner={formError}
+                  topSlot={
+                    formPurpose === 'edit_saved' && editingSavedAddress ? (
+                      <fieldset
+                        disabled={controlsDisabled}
+                        className="rounded-xl border border-[#DBD0BC] bg-[#FAF4E8]/60 p-3.5 space-y-2"
+                      >
+                        <legend className="text-xs font-semibold text-[#3A332B] px-1">
+                          How should we apply changes to &ldquo;{formatAddressLabel(editingSavedAddress)}&rdquo;?
+                        </legend>
+                        <label className="flex items-start gap-2.5 text-sm text-[#3A332B] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="edit-action-mode"
+                            value="one_time"
+                            checked={editActionMode === 'one_time'}
+                            onChange={() => {
+                              hasUserInteractedRef.current = true;
+                              setEditActionMode('one_time');
+                              setFormError('');
+                              setUncertainAddressSave(false);
+                              setStaleFormConflict(null);
+                            }}
+                            className="mt-0.5 accent-[#5C5140] cursor-pointer"
+                          />
+                          <span>
+                            <strong className="font-medium">Use for this order only</strong>
+                            <span className="block text-xs text-[#5C5140]">
+                              Your saved address stays unchanged.
+                            </span>
+                          </span>
+                        </label>
+                        <label className="flex items-start gap-2.5 text-sm text-[#3A332B] cursor-pointer">
+                          <input
+                            type="radio"
+                            name="edit-action-mode"
+                            value="update_saved"
+                            checked={editActionMode === 'update_saved'}
+                            onChange={() => {
+                              hasUserInteractedRef.current = true;
+                              setEditActionMode('update_saved');
+                              setFormError('');
+                              setUncertainAddressSave(false);
+                              setStaleFormConflict(null);
+                            }}
+                            className="mt-0.5 accent-[#5C5140] cursor-pointer"
+                          />
+                          <span>
+                            <strong className="font-medium">Update this saved address</strong>
+                            <span className="block text-xs text-[#5C5140]">
+                              Saves changes to your account immediately when you click &ldquo;Use this address&rdquo;.
+                            </span>
+                          </span>
+                        </label>
+                      </fieldset>
+                    ) : null
+                  }
+                  middleSlot={
+                    staleFormConflict ? (
+                      <div
+                        role="status"
+                        className="rounded-xl border border-[#E8D2A6] bg-[#FDF5E6] p-3.5 space-y-2 text-xs text-[#6B4A00]"
+                      >
+                        <p className="font-semibold">Latest saved version found:</p>
+                        <p className="text-[#3A332B] [overflow-wrap:anywhere]">
+                          <strong>{formatAddressLabel(staleFormConflict)}</strong> —{' '}
+                          {staleFormConflict.shippingAddress.recipientName},{' '}
+                          {formatFullAddressLines(staleFormConflict.shippingAddress).fullText}, +91{' '}
+                          {staleFormConflict.shippingAddress.phone}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSavedAddress(staleFormConflict);
+                            setFormValues(normalizeShippingFieldsForForm(staleFormConflict.shippingAddress));
+                            setLabelType(staleFormConflict.labelType || 'HOME');
+                            setCustomLabel(
+                              staleFormConflict.labelType === 'OTHER'
+                                ? staleFormConflict.customLabel || ''
+                                : ''
+                            );
+                            setStaleFormConflict(null);
+                            setFormError('');
+                            setFormTouched({});
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-[#5C5140] bg-white text-[#3A332B] font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                        >
+                          Load latest details
+                        </button>
+                      </div>
+                    ) : uncertainAddressSave ? (
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const refreshed = await loadAddressBook({ preserveUserState: true });
+                            if (refreshed) {
+                              setUncertainAddressSave(false);
+                              setFormError(
+                                'Saved addresses refreshed. Check your saved list before retrying save, or continue without saving.'
+                              );
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg border border-[#5C5140] bg-white text-[#3A332B] text-xs font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                        >
+                          Refresh saved addresses
+                        </button>
+                      </div>
+                    ) : null
+                  }
+                  bottomSlot={
+                    formPurpose !== 'edit_saved' ? (
+                      <div className="space-y-2.5 pt-2 border-t border-[#E8E1D3]">
+                        {addressLoadState === 'ready' && atAddressLimit ? (
+                          <p className="text-xs text-[#6B4A00] bg-[#FDF5E6] border border-[#E8D2A6] rounded-lg px-3 py-2">
+                            Your address book is full ({maxAddresses}/{maxAddresses}). You can still
+                            check out with this address once, or delete an older address in My
+                            Account to save new ones.
+                          </p>
+                        ) : addressLoadState === 'error' ? (
+                          <p className="text-xs text-[#5C5140]">
+                            Saving to your account is paused while the address service is
+                            unavailable. One-time checkout continues normally.
+                          </p>
+                        ) : (
+                          <>
+                            <label className="inline-flex items-start gap-2.5 text-sm text-[#3A332B] cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={saveToBookDraft}
+                                disabled={controlsDisabled}
+                                onChange={(e) => {
+                                  hasUserInteractedRef.current = true;
+                                  const checked = e.target.checked;
+                                  setSaveToBookDraft(checked);
+                                  if (checked && savedAddresses.length === 0) {
+                                    setMakeDefaultDraft(true);
+                                  } else if (!checked) {
+                                    setMakeDefaultDraft(false);
+                                  }
+                                  setFormError('');
+                                }}
+                                className="mt-0.5 h-4 w-4 accent-[#5C5140] cursor-pointer"
+                              />
+                              <span>Save this address for future orders</span>
+                            </label>
+
+                            {saveToBookDraft && savedAddresses.length === 0 && (
+                              <p className="text-xs text-[#5C5140] bg-[#FAF4E8] border border-[#E8E1D3] rounded-lg px-3 py-2">
+                                Your first saved address will automatically become your default.
+                                Saving takes effect in your account immediately, even if you do not
+                                complete payment.
+                              </p>
+                            )}
+
+                            {saveToBookDraft && savedAddresses.length > 0 && (
+                              <div className="space-y-2 pl-6">
+                                <label className="inline-flex items-start gap-2.5 text-xs sm:text-sm text-[#3A332B] cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={makeDefaultDraft}
+                                    disabled={controlsDisabled}
+                                    onChange={(e) => setMakeDefaultDraft(e.target.checked)}
+                                    className="mt-0.5 h-4 w-4 accent-[#5C5140] cursor-pointer"
+                                  />
+                                  <span>Make this my default delivery address</span>
+                                </label>
+                                <p className="text-[11px] text-[#5C5140]/85">
+                                  Saving takes effect in your account immediately when you click
+                                  &ldquo;Use this address&rdquo;, even if you do not complete
+                                  payment.
+                                </p>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    ) : editActionMode === 'update_saved' && !editingSavedAddress?.isDefault ? (
+                      <label className="inline-flex items-start gap-2.5 text-sm text-[#3A332B] cursor-pointer select-none pt-2 border-t border-[#E8E1D3]">
+                        <input
+                          type="checkbox"
+                          checked={makeDefaultDraft}
+                          disabled={controlsDisabled}
+                          onChange={(e) => setMakeDefaultDraft(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 accent-[#5C5140] cursor-pointer"
+                        />
+                        <span>Also make this my default delivery address</span>
+                      </label>
+                    ) : null
+                  }
+                />
+
+                {showExplicitFormButton && (
+                  <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-[#E8E1D3]">
+                    <button
+                      type="button"
+                      data-testid="checkout-use-address-button"
+                      disabled={controlsDisabled || uncertainAddressSave || Boolean(staleFormConflict)}
+                      onClick={() => void handleConfirmFormAddress()}
+                      className="px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140]"
+                    >
+                      {isSavingAddress ? 'Saving address...' : 'Use this address'}
+                    </button>
+
+                    {isSavingOptIn && (
+                      <button
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={handleContinueWithoutSaving}
+                        className="px-4 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] text-sm font-medium hover:bg-[#EFE5D3] cursor-pointer disabled:opacity-60"
+                      >
+                        Continue without saving
+                      </button>
+                    )}
+
+                    {(formPurpose === 'new_other' || formPurpose === 'edit_saved') && (
+                      <button
+                        type="button"
+                        disabled={controlsDisabled}
+                        onClick={restorePreviousSelection}
+                        className="px-4 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-white text-[#3A332B] text-sm font-medium hover:bg-[#FAF4E8] cursor-pointer disabled:opacity-60"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           {/* RIGHT COLUMN: Authoritative Order Summary */}
-          <aside className="w-full lg:w-[390px] bg-white p-6 sm:p-8 rounded-2xl border border-[#E8E1D3] shadow-xs">
+          <aside className="w-full lg:w-[390px] bg-white p-6 sm:p-8 rounded-2xl border border-[#E8E1D3] shadow-xs min-w-0">
             <h2 className="font-instrument text-2xl text-[#3A332B] border-b border-[#E8E1D3] pb-3 mb-5">
               Order Summary
             </h2>
@@ -1043,11 +1938,12 @@ export default function Checkout() {
 
             {quoteSummary.hasUnavailableItems && (
               <div className="mb-5 p-3 rounded-lg bg-[#FDF5F3] border border-[#9A3424]/30 text-[#9A3424] text-xs">
-                Some items in your basket are unavailable. Please update or remove them before checking out.
+                Some items in your basket are unavailable. Please update or remove them before
+                checking out.
               </div>
             )}
 
-            <div className="border-t border-[#E8E1D3] pt-4 space-y-2.5 text-sm mb-6">
+            <div className="border-t border-[#E8E1D3] pt-4 space-y-2.5 text-sm mb-5">
               <div className="flex justify-between text-[#5C5140]">
                 <span>Subtotal</span>
                 <span className="font-medium text-[#3A332B]" data-testid="checkout-subtotal">
@@ -1071,37 +1967,153 @@ export default function Checkout() {
               </div>
             </div>
 
+            {/* Always remind shopper which destination will be used before Pay */}
+            {!activeOrder && effectiveDelivery.ready && (
+              <div className="mb-4 rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 px-3 py-2.5 text-xs text-[#5C5140] [overflow-wrap:anywhere]">
+                <span className="font-semibold text-[#3A332B]">Delivering to:</span>{' '}
+                {effectiveDelivery.sanitized.recipientName} —{' '}
+                {formatFullAddressLines(effectiveDelivery.sanitized).localityLine}
+              </div>
+            )}
+
             <button
               type="button"
               data-testid="checkout-pay-button"
               onClick={handlePaymentSubmission}
-              disabled={
-                isProcessingPayment ||
-                !addressValidation.isValid ||
-                quoteSummary.hasUnavailableItems ||
-                cart.length === 0
-              }
+              disabled={payDisabled}
               className={`w-full py-3.5 px-5 rounded-[10px] text-[15px] font-medium transition-all ${
-                isProcessingPayment ||
-                !addressValidation.isValid ||
-                quoteSummary.hasUnavailableItems ||
-                cart.length === 0
+                payDisabled
                   ? 'bg-[#DBD0BC] text-[#5C5140]/60 cursor-not-allowed'
                   : 'bg-[#5C5140] hover:bg-[#3A332B] text-[#FFF9EE] cursor-pointer shadow-sm'
               }`}
             >
-              {isProcessingPayment
-                ? 'Processing...'
-                : quoteSummary.hasUnavailableItems
-                  ? 'Resolve Unavailable Items First'
-                  : !addressValidation.isValid
-                    ? 'Complete Shipping Details to Pay'
-                    : `Pay ${quoteSummary.totalFormatted} (Test Mode)`}
+              {isVerifyingBeforePay
+                ? 'Checking address...'
+                : isProcessingPayment
+                  ? 'Processing...'
+                  : activeOrder
+                    ? 'Resume Active Checkout Above'
+                    : quoteSummary.hasUnavailableItems
+                      ? 'Resolve Unavailable Items First'
+                      : addressConflict
+                        ? 'Review Address Notice Above'
+                        : isSavingOptIn && addressView === 'form'
+                          ? 'Click "Use this address" First'
+                          : !effectiveDelivery.ready
+                            ? 'Complete Shipping Details to Pay'
+                            : `Pay ${quoteSummary.totalFormatted} (Test Mode)`}
             </button>
           </aside>
         </div>
       </main>
       <Footer />
     </div>
+  );
+}
+
+export default function Checkout() {
+  const navigate = useNavigate();
+  const [sessionState, setSessionState] = useState(() => ({
+    token: readSessionToken(),
+    generation: getSessionGeneration(),
+    expiredMessage: '',
+  }));
+
+  useEffect(() => {
+    const unsubscribe = subscribeSessionChanges((event) => {
+      if (event.type === 'expired') {
+        setSessionState({
+          token: null,
+          generation: event.generation ?? getSessionGeneration(),
+          expiredMessage: event.message || SESSION_EXPIRED_MESSAGE,
+        });
+      } else if (event.type === 'signed_out') {
+        setSessionState({
+          token: null,
+          generation: event.generation ?? getSessionGeneration(),
+          expiredMessage: '',
+        });
+        navigate('/signin?redirect=%2Fcheckout', { replace: true });
+      } else if (event.type === 'changed') {
+        setSessionState({
+          token: event.token || readSessionToken(),
+          generation: event.generation ?? getSessionGeneration(),
+          expiredMessage: '',
+        });
+      }
+    });
+
+    const handleStorageChange = (event) => {
+      if (event.key === 'token' || event.key === null) {
+        notifyExternalTokenChange(readSessionToken(), { dedupe: true });
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [navigate]);
+
+  useEffect(() => {
+    if (!sessionState.token && !sessionState.expiredMessage) {
+      navigate('/signin?redirect=/checkout', { replace: true });
+    }
+  }, [navigate, sessionState.expiredMessage, sessionState.token]);
+
+  const handleSessionExpired = useCallback((message) => {
+    setSessionState({
+      token: null,
+      generation: getSessionGeneration(),
+      expiredMessage: message || SESSION_EXPIRED_MESSAGE,
+    });
+  }, []);
+
+  if (sessionState.expiredMessage) {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex items-center justify-center px-4 py-16">
+          <section
+            role="alert"
+            className="max-w-lg w-full rounded-2xl border border-[#DBD0BC] bg-white p-6 sm:p-8 text-center shadow-xs"
+          >
+            <h1 className="font-instrument text-[32px] text-[#3A332B] leading-tight">
+              Session Expired
+            </h1>
+            <p className="font-inter text-sm text-[#5C5140] mt-3 leading-relaxed">
+              {sessionState.expiredMessage}
+            </p>
+            <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+              <Link
+                to="/signin?redirect=%2Fcheckout"
+                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors"
+              >
+                Sign in again
+              </Link>
+              <Link
+                to="/dashboard"
+                className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors"
+              >
+                Back to Shop
+              </Link>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (!sessionState.token) {
+    return null;
+  }
+
+  return (
+    <CheckoutSessionView
+      key={`${sessionState.generation}:${sessionState.token}`}
+      onSessionExpired={handleSessionExpired}
+    />
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
@@ -10,6 +10,8 @@ import {
   captureAuthRequestContext,
   handleProtectedUnauthorized,
   isAuthContextCurrent,
+  notifyExternalTokenChange,
+  readSessionToken,
   subscribeSessionChanges,
 } from '../utils/sessionManager';
 
@@ -21,32 +23,68 @@ export default function OrderFailed() {
   const [searchParams] = useSearchParams();
   const { setIsCartOpen, openCart } = useCart() || {};
 
-  const orderId = state?.orderId || searchParams.get('orderId') || '';
-  const initialReason = state?.reason || searchParams.get('reason') || '';
+  const routeOrderId = state?.orderId || searchParams.get('orderId') || '';
+  const routeReason = state?.reason || searchParams.get('reason') || '';
 
+  const [boundOrderId, setBoundOrderId] = useState(routeOrderId);
+  const [boundReason, setBoundReason] = useState(routeReason);
   const [orderStatusData, setOrderStatusData] = useState(null);
-  const [loading, setLoading] = useState(Boolean(orderId));
+  const [loading, setLoading] = useState(() => Boolean(routeOrderId && readSessionToken()));
   const [isSessionExpired, setIsSessionExpired] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
+
+  const cancelInFlight = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
 
   const fetchOrderStatus = useCallback(async () => {
     const authContext = captureAuthRequestContext();
-    if (!authContext.token || !orderId) {
+    if (!authContext.token || !boundOrderId) {
       setLoading(false);
       return;
     }
+
+    cancelInFlight();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++requestSeqRef.current;
 
     setLoading(true);
     setIsSessionExpired(false);
     try {
       const res = await axios.get(
-        `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status`,
-        { headers: { Authorization: `Bearer ${authContext.token}` } }
+        `${backendUrl}/payments/orders/${encodeURIComponent(boundOrderId)}/status`,
+        {
+          headers: { Authorization: `Bearer ${authContext.token}` },
+          signal: controller.signal,
+        }
       );
-      if (!isAuthContextCurrent(authContext)) {
+      if (
+        !isMountedRef.current ||
+        seq !== requestSeqRef.current ||
+        !isAuthContextCurrent(authContext)
+      ) {
         return;
       }
       setOrderStatusData(res.data);
     } catch (err) {
+      if (
+        axios.isCancel?.(err) ||
+        err?.code === 'ERR_CANCELED' ||
+        err?.name === 'CanceledError' ||
+        err?.name === 'AbortError'
+      ) {
+        return;
+      }
+      if (!isMountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       if (err?.response?.status === 401) {
         const result = handleProtectedUnauthorized({
           requestToken: authContext.token,
@@ -55,35 +93,69 @@ export default function OrderFailed() {
         });
         if (result.handled || result.alreadyExpired) {
           setOrderStatusData(null);
+          setBoundOrderId('');
+          setBoundReason('');
           setIsSessionExpired(true);
         }
         return;
       }
+      if (!isAuthContextCurrent(authContext)) {
+        return;
+      }
       // Keep fallback state if status check fails temporarily
     } finally {
-      setLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isMountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [orderId]);
+  }, [boundOrderId, cancelInFlight]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const unsubscribe = subscribeSessionChanges((event) => {
+      cancelInFlight();
+      requestSeqRef.current += 1;
+      setOrderStatusData(null);
+
       if (event.type === 'expired') {
-        setOrderStatusData(null);
+        setBoundOrderId('');
+        setBoundReason('');
         setIsSessionExpired(true);
         setLoading(false);
       } else if (event.type === 'signed_out') {
-        setOrderStatusData(null);
-        navigate('/signin', { replace: true });
+        setBoundOrderId('');
+        setBoundReason('');
+        navigate('/signin', { replace: true, state: null });
+      } else if (event.type === 'changed') {
+        // Never carry a previous customer's order reference or failure message into the new session
+        setBoundOrderId('');
+        setBoundReason('');
+        setLoading(false);
+        navigate('/orders/history', { replace: true, state: null });
       }
     });
+
+    const handleStorageChange = (event) => {
+      if (event.key === 'token' || event.key === null) {
+        notifyExternalTokenChange(readSessionToken(), { dedupe: true });
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
     const timer = setTimeout(() => {
       void fetchOrderStatus();
     }, 0);
     return () => {
+      isMountedRef.current = false;
       clearTimeout(timer);
+      cancelInFlight();
       unsubscribe();
+      window.removeEventListener('storage', handleStorageChange);
     };
-  }, [fetchOrderStatus, navigate]);
+  }, [cancelInFlight, fetchOrderStatus, navigate]);
 
   const classification = orderStatusData
     ? classifyOrderStatusResult(orderStatusData)
@@ -91,15 +163,15 @@ export default function OrderFailed() {
 
   const heading = classification
     ? classification.title
-    : initialReason === 'manual_resolution'
+    : boundReason === 'manual_resolution'
       ? 'Payment received; order requires assistance'
       : 'Payment could not be completed';
 
   const description = classification
     ? classification.description
-    : initialReason === 'invalid_signature'
+    : boundReason === 'invalid_signature'
       ? 'Payment signature could not be verified. Please contact customer support if money was debited.'
-      : initialReason === 'manual_resolution'
+      : boundReason === 'manual_resolution'
         ? 'Payment received; order requires assistance. Contact customer support for resolution.'
         : 'Something went wrong while processing your payment. You can review your basket and try again.';
 
@@ -125,7 +197,7 @@ export default function OrderFailed() {
               <h1 className="text-[#222222] text-[20px] font-semibold">Session Expired</h1>
               <p className="text-sm text-[#5C5140]/80">{SESSION_EXPIRED_MESSAGE}</p>
               <Link
-                to={`/signin?redirect=${encodeURIComponent(`/order-failed${orderId ? `?orderId=${orderId}` : ''}`)}`}
+                to="/signin?redirect=%2Forders%2Fhistory"
                 className="flex w-full h-[48px] items-center justify-center rounded-[12px] bg-[#5C5140] text-white text-sm font-medium hover:bg-[#3A332B] transition-colors"
               >
                 Sign in again
@@ -150,18 +222,18 @@ export default function OrderFailed() {
                   {description}
                 </p>
 
-                {orderId && (
+                {boundOrderId && (
                   <p className="text-xs text-[#5C5140] bg-[#FAF4E8] px-3 py-2 rounded-lg border border-[#DBD0BC] w-full break-all">
-                    Order ID: <span className="font-mono">{orderId}</span>
+                    Order ID: <span className="font-mono">{boundOrderId}</span>
                   </p>
                 )}
 
-                {initialReason &&
-                  initialReason !== 'manual_resolution' &&
-                  initialReason !== 'payment_failed' &&
-                  initialReason !== 'invalid_signature' && (
+                {boundReason &&
+                  boundReason !== 'manual_resolution' &&
+                  boundReason !== 'payment_failed' &&
+                  boundReason !== 'invalid_signature' && (
                     <p className="text-xs text-[#9A3424] bg-[#FDF5F3] p-2.5 rounded-lg border border-[#9A3424]/25 w-full">
-                      {initialReason}
+                      {boundReason}
                     </p>
                   )}
               </div>
@@ -170,8 +242,8 @@ export default function OrderFailed() {
                 <button
                   type="button"
                   onClick={() =>
-                    navigate(`/order-success?orderId=${encodeURIComponent(orderId)}`, {
-                      state: { orderId },
+                    navigate(`/order-success?orderId=${encodeURIComponent(boundOrderId)}`, {
+                      state: { orderId: boundOrderId },
                     })
                   }
                   className="flex h-[51px] px-[24px] justify-center items-center self-stretch rounded-[12px] bg-[#5C5140] text-white text-[16px] cursor-pointer"
@@ -180,7 +252,7 @@ export default function OrderFailed() {
                 </button>
               ) : (
                 <div className="self-stretch flex flex-col gap-2.5">
-                  {orderId && (
+                  {boundOrderId && (
                     <button
                       type="button"
                       onClick={fetchOrderStatus}

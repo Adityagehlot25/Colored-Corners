@@ -245,7 +245,7 @@ export const CartProvider = ({ children }) => {
 
     const handleStorageChange = (event) => {
       if (event.key === 'token' || event.key === null) {
-        notifyExternalTokenChange(readSessionToken());
+        notifyExternalTokenChange(readSessionToken(), { dedupe: true });
       } else if (event.key === 'guestId' && !readSessionToken()) {
         resetSessionCart();
         void fetchCart();
@@ -340,7 +340,9 @@ export const CartProvider = ({ children }) => {
         toast.error(message);
         return { ok: false, status, message };
       } finally {
-        inFlightAddKeysRef.current.delete(targetKey);
+        if (requestEpoch === sessionEpochRef.current) {
+          inFlightAddKeysRef.current.delete(targetKey);
+        }
       }
     },
     [fetchCart, getSessionSnapshot, handlePossibleAuthFailure]

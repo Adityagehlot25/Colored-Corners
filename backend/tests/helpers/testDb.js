@@ -408,6 +408,7 @@ async function resetTestData() {
       "product_images",
       "product_variants",
       "products",
+      "saved_addresses",
       "users"
     RESTART IDENTITY CASCADE;
   `);

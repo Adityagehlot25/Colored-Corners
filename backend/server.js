@@ -10,6 +10,7 @@ const { runMigrations, assertNoPendingMigrations } = require('./src/migrations/m
 const paymentRoutes = require('./src/routes/paymentRoutes');
 const orderRoutes = require('./src/routes/orderRoutes');
 const authRoutes = require('./src/routes/authRoutes');
+const addressRoutes = require('./src/routes/addressRoutes');
 const productRoutes = require('./src/routes/productRoutes');
 const mediaRoutes = require('./src/routes/mediaRoutes');
 const { globalLimiter } = require('./src/middlewares/rateLimiter');
@@ -40,6 +41,7 @@ app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 app.use('/payments', paymentRoutes);
 app.use('/orders', orderRoutes);
 app.use('/auth', authRoutes);
+app.use('/addresses', globalLimiter, addressRoutes);
 
 app.use('/products', globalLimiter, productRoutes);
 app.use('/media', mediaRoutes);

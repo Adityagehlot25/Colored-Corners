@@ -15,6 +15,7 @@ import {
   getSafeErrorLogInfo,
   handleProtectedUnauthorized,
   isAuthContextCurrent,
+  notifyExternalTokenChange,
   readSessionToken,
   subscribeSessionChanges,
 } from '../utils/sessionManager';
@@ -175,12 +176,22 @@ export default function OrderHistory() {
 
       if (event.type === 'changed') {
         setOrders([]);
+        setError('');
+        setErrorKind(null);
         void loadOrderHistory();
       }
     });
 
+    const handleStorageChange = (event) => {
+      if (event.key === 'token' || event.key === null) {
+        notifyExternalTokenChange(readSessionToken(), { dedupe: true });
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
     return () => {
       unsubscribe();
+      window.removeEventListener('storage', handleStorageChange);
     };
   }, [cancelInFlight, loadOrderHistory, navigate]);
 

@@ -24,6 +24,7 @@ const PROTECTED_APP_PREFIXES = [
   '/auth/me',
   '/auth/change-password',
   '/auth/update-role',
+  '/addresses',
   '/orders',
   '/payments',
   '/cart',
@@ -35,6 +36,8 @@ const PROTECTED_APP_PREFIXES = [
 let sessionGeneration = 0;
 let lastExpiredRecord = null;
 let pendingExpiredNotice = null;
+let lastObservedToken = null;
+let hasObservedToken = false;
 const listeners = new Set();
 
 function getStorage() {
@@ -70,6 +73,10 @@ export function captureAuthRequestContext(tokenOverride) {
         ? tokenOverride
         : null
       : readSessionToken();
+  if (tokenOverride === undefined) {
+    lastObservedToken = token;
+    hasObservedToken = true;
+  }
   return {
     token,
     generation: sessionGeneration,
@@ -159,6 +166,8 @@ export function setLocalSessionToken(nextToken) {
   sessionGeneration += 1;
   lastExpiredRecord = null;
   pendingExpiredNotice = null;
+  lastObservedToken = normalized;
+  hasObservedToken = true;
 
   notifyListeners({
     type: normalized ? 'changed' : 'signed_out',
@@ -183,6 +192,8 @@ export function clearLocalSession({ reason = 'signed_out', expectedToken = undef
   }
 
   sessionGeneration += 1;
+  lastObservedToken = null;
+  hasObservedToken = true;
   if (reason === 'signed_out') {
     lastExpiredRecord = null;
     pendingExpiredNotice = null;
@@ -247,6 +258,8 @@ export function handleProtectedUnauthorized({
   }
 
   sessionGeneration += 1;
+  lastObservedToken = null;
+  hasObservedToken = true;
   lastExpiredRecord = {
     token: requestToken,
     generation: expiredGeneration,
@@ -270,8 +283,14 @@ export function handleProtectedUnauthorized({
   };
 }
 
-export function notifyExternalTokenChange(nextToken) {
+export function notifyExternalTokenChange(nextToken, { dedupe = false } = {}) {
   const normalized = typeof nextToken === 'string' && nextToken.length > 0 ? nextToken : null;
+  if (dedupe && hasObservedToken && lastObservedToken === normalized) {
+    return sessionGeneration;
+  }
+  const previousToken = hasObservedToken ? lastObservedToken : null;
+  lastObservedToken = normalized;
+  hasObservedToken = true;
   sessionGeneration += 1;
   lastExpiredRecord = null;
   if (normalized) {
@@ -280,7 +299,7 @@ export function notifyExternalTokenChange(nextToken) {
 
   notifyListeners({
     type: normalized ? 'changed' : 'signed_out',
-    previousToken: null,
+    previousToken,
     token: normalized,
     generation: sessionGeneration,
     message: null,
@@ -305,5 +324,7 @@ export function resetSessionManagerForTests() {
   sessionGeneration = 0;
   lastExpiredRecord = null;
   pendingExpiredNotice = null;
+  lastObservedToken = null;
+  hasObservedToken = false;
   listeners.clear();
 }

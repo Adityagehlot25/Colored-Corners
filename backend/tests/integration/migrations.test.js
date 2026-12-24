@@ -55,7 +55,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
-    assert.equal(expectedMigrationFiles.length, 8);
+    assert.equal(expectedMigrationFiles.length, 9);
     assert.equal(
       expectedMigrationFiles[3],
       '202612040004_phase4a_variant_commerce_foundation.js'
@@ -745,6 +745,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
         '202612050006_phase4c_checkout_payments_lifecycle.js',
         '202612050007_phase4d_refund_accounting_and_cancellation.js',
         '202612240008_phase5b1b_user_session_version.js',
+        '202612240009_batch02_saved_addresses.js',
       ]);
 
       // Historical rows remain intact
@@ -834,6 +835,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       assert.deepEqual(migRes.executed, [
         '202612050007_phase4d_refund_accounting_and_cancellation.js',
         '202612240008_phase5b1b_user_session_version.js',
+        '202612240009_batch02_saved_addresses.js',
       ]);
 
       // Re-running migration step on upgraded DB is a clean no-op
@@ -920,7 +922,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       );
 
       const migRes = await runMigrations(seq);
-      assert.deepEqual(migRes.executed, ['202612240008_phase5b1b_user_session_version.js']);
+      assert.deepEqual(migRes.executed, [
+        '202612240008_phase5b1b_user_session_version.js',
+        '202612240009_batch02_saved_addresses.js',
+      ]);
 
       // Re-run is a safe no-op
       const migAgain = await runMigrations(seq);
@@ -960,6 +965,146 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
             replacements: { userId },
           })
       );
+    } finally {
+      await seq.close();
+    }
+  });
+
+  it('upgrades a Phase 5B.1B (008) database cleanly with Migration 009 saved_addresses constraints and preserves existing orders', async () => {
+    const mig9Db = 'colored_corners_mig_phase3_test';
+    await recreateTestDb(adminSeq, mig9Db);
+    const seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${mig9Db}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      await runMigrations(seq, {
+        onlyFiles: [
+          '202612030001_initial_legacy_schema_baseline.js',
+          '202612030002_phase1_product_variants_and_seller_approval.js',
+          '202612030003_phase2_product_images.js',
+          '202612040004_phase4a_variant_commerce_foundation.js',
+          '202612050005_phase4b_cart_identity_uniqueness.js',
+          '202612050006_phase4c_checkout_payments_lifecycle.js',
+          '202612050007_phase4d_refund_accounting_and_cancellation.js',
+          '202612240008_phase5b1b_user_session_version.js',
+        ],
+      });
+
+      const userId = crypto.randomUUID();
+      const otherUserId = crypto.randomUUID();
+      const orderId = crypto.randomUUID();
+      const historicAddress = {
+        recipientName: 'Historic Customer',
+        phone: '9876500001',
+        flat: '3A',
+        building: 'Old Lane',
+        line2: '',
+        pin: '400001',
+        city: 'Mumbai',
+        state: 'Maharashtra',
+        country: 'India',
+      };
+
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "sessionVersion", "createdAt", "updatedAt")
+         VALUES (:userId, 'm9_u1@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, 0, NOW(), NOW()),
+                (:otherUserId, 'm9_u2@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, 0, NOW(), NOW());`,
+        { replacements: { userId, otherUserId } }
+      );
+      await seq.query(
+        `INSERT INTO orders (id, "userId", amount, subtotal, "shippingAmount", "shippingAddress", status, "createdAt", "updatedAt")
+         VALUES (:orderId, :userId, 550.00, 500.00, 50.00, :shippingAddress::json, 'PAID', NOW(), NOW());`,
+        { replacements: { orderId, userId, shippingAddress: JSON.stringify(historicAddress) } }
+      );
+
+      const migRes = await runMigrations(seq);
+      assert.deepEqual(migRes.executed, ['202612240009_batch02_saved_addresses.js']);
+
+      // Re-run is a safe no-op
+      const migAgain = await runMigrations(seq);
+      assert.equal(migAgain.executed.length, 0);
+
+      // Existing order shippingAddress unchanged and no rows auto-imported
+      const [[orderRow]] = await seq.query(
+        `SELECT "shippingAddress" FROM orders WHERE id = :orderId;`,
+        { replacements: { orderId } }
+      );
+      assert.deepEqual(orderRow.shippingAddress, historicAddress);
+      const [[addrCount]] = await seq.query(`SELECT COUNT(*)::int AS cnt FROM saved_addresses;`);
+      assert.equal(addrCount.cnt, 0);
+
+      // Valid insert succeeds
+      const a1 = crypto.randomUUID();
+      const a2 = crypto.randomUUID();
+      const aOther = crypto.randomUUID();
+      await seq.query(
+        `INSERT INTO saved_addresses (id, "userId", "labelType", "customLabel", "recipientName", phone, flat, building, line2, pin, city, state, country, "isDefault", version, "createdAt", "updatedAt")
+         VALUES (:a1, :userId, 'HOME', NULL, 'Priya Rao', '9876543210', '10B', 'Lotus Enclave', '', '400050', 'Mumbai', 'Maharashtra', 'India', true, 1, NOW(), NOW()),
+                (:aOther, :otherUserId, 'OTHER', 'Studio', 'Kiran Shah', '9876543211', '2C', 'Hill Road', '', '400050', 'Mumbai', 'Maharashtra', 'India', true, 1, NOW(), NOW());`,
+        { replacements: { a1, aOther, userId, otherUserId } }
+      );
+
+      // Partial unique index enforces at most 1 default per user
+      await assert.rejects(
+        () =>
+          seq.query(
+            `INSERT INTO saved_addresses (id, "userId", "labelType", "customLabel", "recipientName", phone, flat, building, line2, pin, city, state, country, "isDefault", version, "createdAt", "updatedAt")
+             VALUES (:a2, :userId, 'WORK', NULL, 'Priya Rao', '9876543210', '12C', 'Work Tower', '', '400051', 'Mumbai', 'Maharashtra', 'India', true, 1, NOW(), NOW());`,
+            { replacements: { a2, userId } }
+          ),
+        (err) => err.parent?.constraint === 'saved_addresses_user_default_uidx'
+      );
+
+      // Check constraints reject bad custom label, phone, pin, state, country, and version
+      await assert.rejects(
+        () =>
+          seq.query(
+            `INSERT INTO saved_addresses (id, "userId", "labelType", "customLabel", "recipientName", phone, flat, building, line2, pin, city, state, country, "isDefault", version, "createdAt", "updatedAt")
+             VALUES (:id, :userId, 'HOME', 'Bad', 'Priya Rao', '9876543210', '12C', 'Tower', '', '400051', 'Mumbai', 'Maharashtra', 'India', false, 1, NOW(), NOW());`,
+            { replacements: { id: crypto.randomUUID(), userId } }
+          ),
+        (err) => err.parent?.constraint === 'saved_addresses_label_custom_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE saved_addresses SET pin = '012345' WHERE id = :a1;`,
+            { replacements: { a1 } }
+          ),
+        (err) => err.parent?.constraint === 'saved_addresses_pin_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE saved_addresses SET state = 'Atlantis' WHERE id = :a1;`,
+            { replacements: { a1 } }
+          ),
+        (err) => err.parent?.constraint === 'saved_addresses_state_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(
+            `UPDATE saved_addresses SET version = 0 WHERE id = :a1;`,
+            { replacements: { a1 } }
+          ),
+        (err) => err.parent?.constraint === 'saved_addresses_version_chk'
+      );
+
+      // Deleting user cascades cleanup of only that user's saved addresses
+      await seq.query(`DELETE FROM orders WHERE id = :orderId;`, { replacements: { orderId } });
+      await seq.query(`DELETE FROM users WHERE id = :userId;`, { replacements: { userId } });
+      const [[rem1]] = await seq.query(
+        `SELECT COUNT(*)::int AS cnt FROM saved_addresses WHERE "userId" = :userId;`,
+        { replacements: { userId } }
+      );
+      const [[rem2]] = await seq.query(
+        `SELECT COUNT(*)::int AS cnt FROM saved_addresses WHERE "userId" = :otherUserId;`,
+        { replacements: { otherUserId } }
+      );
+      assert.equal(rem1.cnt, 0);
+      assert.equal(rem2.cnt, 1);
     } finally {
       await seq.close();
     }

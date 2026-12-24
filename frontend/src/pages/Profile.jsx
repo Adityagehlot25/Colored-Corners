@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import PasswordField from '../components/common/PasswordField';
+import SavedAddressesSection from '../components/addresses/SavedAddressesSection';
 import { useCart } from '../context/CartContext';
 import {
   changeAuthenticatedUserPassword,
@@ -31,8 +32,10 @@ import {
   SESSION_EXPIRED_MESSAGE,
   captureAuthRequestContext,
   clearLocalSession,
+  getSessionGeneration,
   handleProtectedUnauthorized,
   isAuthContextCurrent,
+  notifyExternalTokenChange,
   readSessionToken,
   subscribeSessionChanges,
 } from '../utils/sessionManager';
@@ -52,6 +55,9 @@ export default function Profile() {
   );
   const [user, setUser] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
+  const [addressSessionGeneration, setAddressSessionGeneration] = useState(() =>
+    getSessionGeneration()
+  );
 
   // Profile name editing state
   const [isEditingName, setIsEditingName] = useState(false);
@@ -304,8 +310,26 @@ export default function Profile() {
         resetTransientForms();
         setUser(null);
         setErrorMessage('');
+        setAddressSessionGeneration(event.generation ?? getSessionGeneration());
         setViewState('unauthenticated');
         navigate('/signin?redirect=%2Fprofile', { replace: true });
+        return;
+      }
+
+      if (event.type === 'changed') {
+        sessionEpochRef.current += 1;
+        cancelInFlightRequests();
+        resetTransientForms();
+        setUser(null);
+        setErrorMessage('');
+        setAddressSessionGeneration(event.generation ?? getSessionGeneration());
+        const nextToken = event.token || readSessionToken();
+        if (!nextToken) {
+          setViewState('unauthenticated');
+          navigate('/signin?redirect=%2Fprofile', { replace: true });
+          return;
+        }
+        void loadProfile({ tokenOverride: nextToken, showLoading: true });
       }
     });
 
@@ -313,24 +337,7 @@ export default function Profile() {
       if (event.key !== 'token' && event.key !== null) {
         return;
       }
-
-      sessionEpochRef.current += 1;
-      cancelInFlightRequests();
-      resetTransientForms();
-      setUser(null);
-      setErrorMessage('');
-
-      const nextToken = readSessionToken();
-      if (!nextToken) {
-        if (resetSessionCart) {
-          resetSessionCart();
-        }
-        setViewState('unauthenticated');
-        navigate('/signin?redirect=%2Fprofile', { replace: true });
-        return;
-      }
-
-      void loadProfile({ tokenOverride: nextToken, showLoading: true });
+      notifyExternalTokenChange(readSessionToken(), { dedupe: true });
     };
 
     window.addEventListener('storage', handleStorageChange);
@@ -699,6 +706,33 @@ export default function Profile() {
       }
     }
   };
+
+  const handleAddressSessionExpired = useCallback(
+    (msg) => {
+      sessionEpochRef.current += 1;
+      cancelInFlightRequests();
+      resetTransientForms();
+      if (resetSessionCart) {
+        resetSessionCart();
+      }
+      setUser(null);
+      setErrorMessage(msg || SESSION_EXPIRED_MESSAGE);
+      setViewState('expired');
+    },
+    [cancelInFlightRequests, resetSessionCart, resetTransientForms]
+  );
+
+  const handleAddressAccountForbidden = useCallback(
+    (msg) => {
+      sessionEpochRef.current += 1;
+      cancelInFlightRequests();
+      resetTransientForms();
+      setUser(null);
+      setErrorMessage(msg || 'Your account has been suspended by an Administrator.');
+      setViewState('suspended');
+    },
+    [cancelInFlightRequests, resetTransientForms]
+  );
 
   if (viewState === 'unauthenticated') {
     return null;
@@ -1143,7 +1177,14 @@ export default function Profile() {
                   )}
                 </section>
 
-                {/* 2. Password & Sign-In */}
+                {/* 2. Saved Addresses */}
+                <SavedAddressesSection
+                  key={`${addressSessionGeneration}:${user.id}`}
+                  onSessionExpired={handleAddressSessionExpired}
+                  onAccountForbidden={handleAddressAccountForbidden}
+                />
+
+                {/* 3. Password & Sign-In */}
                 <section
                   aria-labelledby="password-security-heading"
                   className="rounded-2xl border border-[#E8E1D3] bg-white p-5 sm:p-6 shadow-2xs min-w-0"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
@@ -14,6 +14,8 @@ import {
   captureAuthRequestContext,
   handleProtectedUnauthorized,
   isAuthContextCurrent,
+  notifyExternalTokenChange,
+  readSessionToken,
   subscribeSessionChanges,
 } from '../utils/sessionManager';
 
@@ -25,7 +27,7 @@ export default function OrderSuccess() {
   const [searchParams] = useSearchParams();
   const { fetchCart } = useCart() || {};
 
-  const orderId =
+  const routeOrderId =
     state?.orderId ||
     state?.order?.id ||
     searchParams.get('orderId') ||
@@ -33,27 +35,51 @@ export default function OrderSuccess() {
     searchParams.get('id') ||
     '';
 
+  const [boundOrderId, setBoundOrderId] = useState(routeOrderId);
   const [orderStatusData, setOrderStatusData] = useState(null);
-  const [loading, setLoading] = useState(Boolean(orderId));
+  const [loading, setLoading] = useState(() => Boolean(routeOrderId && readSessionToken()));
   const [fetchError, setFetchError] = useState('');
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
+  const isMountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef(null);
+
+  const cancelInFlight = useCallback(() => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
+
   const loadPersistedOrderStatus = useCallback(async () => {
     const authContext = captureAuthRequestContext();
-    if (!authContext.token || !orderId) {
+    if (!authContext.token || !boundOrderId) {
       setLoading(false);
       return;
     }
+
+    cancelInFlight();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const seq = ++requestSeqRef.current;
 
     setLoading(true);
     setFetchError('');
     setIsSessionExpired(false);
     try {
       const res = await axios.get(
-        `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status?sync=1`,
-        { headers: { Authorization: `Bearer ${authContext.token}` } }
+        `${backendUrl}/payments/orders/${encodeURIComponent(boundOrderId)}/status?sync=1`,
+        {
+          headers: { Authorization: `Bearer ${authContext.token}` },
+          signal: controller.signal,
+        }
       );
-      if (!isAuthContextCurrent(authContext)) {
+      if (
+        !isMountedRef.current ||
+        seq !== requestSeqRef.current ||
+        !isAuthContextCurrent(authContext)
+      ) {
         return;
       }
       setOrderStatusData(res.data);
@@ -61,6 +87,17 @@ export default function OrderSuccess() {
         await fetchCart();
       }
     } catch (err) {
+      if (
+        axios.isCancel?.(err) ||
+        err?.code === 'ERR_CANCELED' ||
+        err?.name === 'CanceledError' ||
+        err?.name === 'AbortError'
+      ) {
+        return;
+      }
+      if (!isMountedRef.current || seq !== requestSeqRef.current) {
+        return;
+      }
       if (err?.response?.status === 401) {
         const result = handleProtectedUnauthorized({
           requestToken: authContext.token,
@@ -79,30 +116,57 @@ export default function OrderSuccess() {
       }
       setFetchError(err?.response?.data?.message || 'Could not verify persisted order details.');
     } finally {
-      setLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      if (isMountedRef.current && seq === requestSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [fetchCart, orderId]);
+  }, [boundOrderId, cancelInFlight, fetchCart]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     const unsubscribe = subscribeSessionChanges((event) => {
+      cancelInFlight();
+      requestSeqRef.current += 1;
+      setOrderStatusData(null);
+
       if (event.type === 'expired') {
-        setOrderStatusData(null);
+        setBoundOrderId('');
         setIsSessionExpired(true);
         setFetchError(event.message || SESSION_EXPIRED_MESSAGE);
         setLoading(false);
       } else if (event.type === 'signed_out') {
-        setOrderStatusData(null);
-        navigate('/signin', { replace: true });
+        setBoundOrderId('');
+        navigate('/signin', { replace: true, state: null });
+      } else if (event.type === 'changed') {
+        // Never carry a previous customer's order reference or route state into the new session
+        setBoundOrderId('');
+        setFetchError('');
+        setLoading(false);
+        navigate('/orders/history', { replace: true, state: null });
       }
     });
+
+    const handleStorageChange = (event) => {
+      if (event.key === 'token' || event.key === null) {
+        notifyExternalTokenChange(readSessionToken(), { dedupe: true });
+      }
+    };
+
+    window.addEventListener('storage', handleStorageChange);
     const timer = setTimeout(() => {
       void loadPersistedOrderStatus();
     }, 0);
     return () => {
+      isMountedRef.current = false;
       clearTimeout(timer);
+      cancelInFlight();
       unsubscribe();
+      window.removeEventListener('storage', handleStorageChange);
     };
-  }, [loadPersistedOrderStatus, navigate]);
+  }, [cancelInFlight, loadPersistedOrderStatus, navigate]);
 
   const formatDate = (val) => {
     if (!val) return '—';
@@ -117,7 +181,7 @@ export default function OrderSuccess() {
   const classification = classifyOrderStatusResult(orderStatusData);
   const isConfirmed = classification.isConfirmed;
 
-  const displayOrderId = orderStatusData?.orderId || orderId || '—';
+  const displayOrderId = orderStatusData?.orderId || boundOrderId || '—';
   const displayDate = formatDate(orderStatusData?.paidAt || orderStatusData?.createdAt);
   const displayTotal =
     orderStatusData?.amountPaise !== undefined
@@ -148,16 +212,16 @@ export default function OrderSuccess() {
               <h1 className="text-[#222222] text-[20px] font-semibold">Session Expired</h1>
               <p className="text-sm text-[#5C5140]/80">{fetchError}</p>
               <Link
-                to={`/signin?redirect=${encodeURIComponent(`/order-success${orderId ? `?orderId=${orderId}` : ''}`)}`}
+                to="/signin?redirect=%2Forders%2Fhistory"
                 className="flex w-full h-[48px] items-center justify-center rounded-[12px] bg-[#5C5140] text-white text-sm font-medium hover:bg-[#3A332B] transition-colors"
               >
                 Sign in again
               </Link>
             </div>
-          ) : fetchError || !orderId ? (
+          ) : fetchError || !boundOrderId ? (
             <div className="py-6 text-center space-y-4">
               <h1 className="text-[#222222] text-[20px] font-semibold">
-                {orderId ? 'Order status unavailable' : 'No order selected'}
+                {boundOrderId ? 'Order status unavailable' : 'No order selected'}
               </h1>
               <p className="text-sm text-[#5C5140]/80">
                 {fetchError || 'Please view your order history from your account.'}

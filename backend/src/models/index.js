@@ -14,6 +14,7 @@ const InventoryReservation = require('./InventoryReservation');
 const PaymentAttempt = require('./PaymentAttempt');
 const WebhookEvent = require('./WebhookEvent');
 const PaymentResolution = require('./PaymentResolution');
+const SavedAddress = require('./SavedAddress');
 
 // 2. Define Relationships (The Associations)
 
@@ -94,6 +95,10 @@ PaymentResolution.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 PaymentAttempt.hasOne(PaymentResolution, { foreignKey: 'paymentAttemptId', as: 'resolution', onDelete: 'RESTRICT', onUpdate: 'CASCADE' });
 PaymentResolution.belongsTo(PaymentAttempt, { foreignKey: 'paymentAttemptId', as: 'paymentAttempt' });
 
+// User <-> SavedAddress (One-to-Many; cascades cleanup on user deletion without affecting Orders)
+User.hasMany(SavedAddress, { foreignKey: 'userId', as: 'savedAddresses', onDelete: 'CASCADE', onUpdate: 'CASCADE' });
+SavedAddress.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
 // --- Review Relationships ---
 
 // Product <-> Review (One-to-Many, protected against destructive product deletion cascades)
@@ -120,4 +125,5 @@ module.exports = {
   PaymentAttempt,
   WebhookEvent,
   PaymentResolution,
+  SavedAddress,
 };
