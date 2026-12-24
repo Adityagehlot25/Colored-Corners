@@ -169,9 +169,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 ## Medium-Priority Improvements
 
 #### CC-020 — Customer profile identity display
-- **Severity:** P2 | **Benefit:** High (accurate display of signed-in user info) | **Effort:** S | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `Profile.jsx` reads `user.email` from the decoded JWT, which only contains `{ id, role, emailStatus }`. See [CURRENT_STATE.md](./CURRENT_STATE.md#4-known-bugs-technical-debt--inconsistencies).
-- **Files:** `frontend/src/pages/Profile.jsx`, `backend/src/utils/jwt.js`, `authController.js`, `authRoutes.js`.
+- **Severity:** P2 | **Benefit:** High (accurate display of signed-in user info) | **Effort:** S | **Verification:** Resolved Locally (`Phase 5B.1A`) | **Scheduling:** Completed Locally (`Phase 5B.1A` — Pending Owner Acceptance)
+- **Resolution:** Added authenticated `GET /auth/me` (`authRoutes.js`, `authController.getMe`) backed by `protect` (`req.user` DB re-fetch, allowlisted `{ user: { id, firstName, lastName, email, role, emailStatus, isApprovedSeller } }`, private `no-store` cache headers, zero secret leakage) and updated `Profile.jsx` (`accountApi.js`, `accountProfile.js`) to retrieve identity from `GET /auth/me` without JWT decoding, handle loading/retry/session errors, align Seller Hub visibility with `requireInternalSeller`, and adopt functional-first Warm Boutique Cream styling (`ADR-025`). Verified via `phase5b1aAuthMe.test.js`, `phase5b1aAccountProfile.test.js`, and Headless Chrome CDP checks (`320px`–`1440px`).
+- **Files:** `backend/src/controllers/authController.js`, `backend/src/routes/authRoutes.js`, `frontend/src/utils/accountApi.js`, `frontend/src/utils/accountProfile.js`, `frontend/src/pages/Profile.jsx`.
 
 #### CC-021 — Guest cart merge during Google OAuth
 - **Severity:** P2 | **Benefit:** High (consistent basket continuity across login methods) | **Effort:** M | **Verification:** Resolved Locally — Not Yet Committed | **Scheduling:** Completed (Phase 4B)
@@ -194,9 +194,9 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/controllers/productController.js`, `productService.js`, `productRoutes.js`, `adminRoutes.js`, `authMiddleware.js`.
 
 #### CC-025 — Legacy account and dashboard design consistency
-- **Severity:** P2 | **Benefit:** High (unified Warm Boutique Cream visual identity) | **Effort:** L | **Verification:** Partially Resolved Locally (Phase 3A Seller Workspace Migrated; Legacy Pages Deferred to Phase 6) | **Scheduling:** Deferred
-- **Issue:** `Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, and the preserved order-management view (`SellerOrdersPage.jsx`) retain legacy `#0A0A0A` dark styling that diverges from [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md). Phase 3A migrated the Seller Workspace shell and `My Products` inventory experience to Warm Boutique Cream while intentionally preserving `SellerOrdersPage.jsx` until Phase 6.
-- **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
+- **Severity:** P2 | **Benefit:** High (unified Warm Boutique Cream visual identity) | **Effort:** L | **Verification:** Partially Resolved Locally (`Phase 3A` Seller Workspace & `Phase 5B.1A` `Profile.jsx` Functional-First Warm Cream; Remaining Legacy Pages Deferred to `Phase 6`) | **Scheduling:** Deferred
+- **Issue:** `AdminDashboard.jsx`, `Checkout.jsx`, `OrderHistory.jsx`, and the preserved order-management view (`SellerOrdersPage.jsx`) retain legacy `#0A0A0A` dark styling or rough functional styling that diverges from final [DESIGN_GUIDELINES.md](./DESIGN_GUIDELINES.md) polish. Phase 3A migrated the Seller Workspace shell and `My Products` inventory experience, and Phase 5B.1A migrated `Profile.jsx` to functional-first Warm Boutique Cream (`ADR-025`), leaving final visual polish and remaining dark pages to Phase 6.
+- **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `OrderHistory.jsx`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
 
 #### CC-026 — Consistent API base URL configuration
 - **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Verified Open | **Scheduling:** Deferred
@@ -214,8 +214,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `backend/src/routes/adminRoutes.js`, `adminController.js`, `frontend/src/pages/AdminDashboard.jsx`.
 
 #### CC-029 — Frontend authentication and route protection consistency
-- **Severity:** P2 | **Benefit:** Medium (consistent protected-route UX and navigation) | **Effort:** M–L | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** Auth and role checks are duplicated inside individual page components using `atob` JWT decoding while `App.jsx` declares all routes flatly. Backend `protect`/`authorizeRoles` remains authoritative.
+- **Severity:** P2 | **Benefit:** Medium (consistent protected-route UX and navigation) | **Effort:** M–L | **Verification:** Partially Resolved Locally (`Profile.jsx` via `GET /auth/me`, `SellerLayout` via `GET /products/seller`; Other Pages Open) | **Scheduling:** Deferred
+- **Issue:** Auth and role checks are still duplicated inside `AdminDashboard.jsx`, `Checkout.jsx`, and `OrderHistory.jsx` while `App.jsx` declares all routes flatly (`Profile.jsx` now verifies via `GET /auth/me` and `SellerLayout` verifies via `GET /products/seller`). Backend `protect`/`authorizeRoles`/`requireInternalSeller` remains authoritative.
 - **Files:** `frontend/src/App.jsx`, `Profile.jsx`, `SellerDashboard.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `OrderHistory.jsx`, `OAuthSuccess.jsx`.
 
 #### CC-030 — API rate-limiting strategy

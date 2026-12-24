@@ -7,6 +7,24 @@ const sendEmail = require('../utils/sendEmail');
 
 const DEFAULT_EMAIL_TIMEOUT_MS = 8000;
 
+function normalizeOptionalProfileText(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function serializeAuthenticatedUser(user) {
+  return {
+    id: user.id,
+    firstName: normalizeOptionalProfileText(user.firstName),
+    lastName: normalizeOptionalProfileText(user.lastName),
+    email: user.email,
+    role: user.role,
+    emailStatus: user.emailStatus,
+    isApprovedSeller: Boolean(user.isApprovedSeller),
+  };
+}
+
 function getEmailSendTimeoutMs() {
   const parsed = Number(process.env.EMAIL_SEND_TIMEOUT_MS);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_EMAIL_TIMEOUT_MS;
@@ -354,3 +372,27 @@ exports.updateRole = async (req, res) => {
     return res.status(500).json({ message: 'Internal server error.' });
   }
 };
+
+exports.getMe = async (req, res) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ message: 'Not authorized to access this route. Please log in.' });
+    }
+
+    res.set({
+      'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+      Pragma: 'no-cache',
+      Expires: '0',
+      Vary: 'Authorization',
+    });
+
+    return res.status(200).json({
+      user: serializeAuthenticatedUser(req.user),
+    });
+  } catch (error) {
+    console.error('Get Current User Error:', error);
+    return res.status(500).json({ message: 'Internal server error.' });
+  }
+};
+
+exports.serializeAuthenticatedUser = serializeAuthenticatedUser;

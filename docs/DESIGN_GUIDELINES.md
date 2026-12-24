@@ -78,7 +78,7 @@ Coloured Corners uses a **Warm Boutique Cream** aesthetic:
 
 ## 5. Legacy Styling Inconsistencies (Do Not Replicate)
 
-- `frontend/src/pages/Profile.jsx`, `frontend/src/pages/AdminDashboard.jsx`, `frontend/src/pages/Checkout.jsx`, `frontend/src/pages/OrderHistory.jsx`, and the preserved order-management panel (`frontend/src/pages/seller/SellerOrdersPage.jsx`) retain the older `#0A0A0A` dark theme. `SellerOrdersPage.jsx` is intentionally isolated inside a dark card container within the Warm Boutique Cream workspace until `Phase 6` visual standardization.
+- `frontend/src/pages/AdminDashboard.jsx`, `frontend/src/pages/OrderHistory.jsx`, and the preserved order-management panel (`frontend/src/pages/seller/SellerOrdersPage.jsx`) retain the older `#0A0A0A` dark theme. `SellerOrdersPage.jsx` is intentionally isolated inside a dark card container within the Warm Boutique Cream workspace until `Phase 6` visual standardization. (`Profile.jsx` was migrated to functional-first Warm Boutique Cream under `ADR-025` in Phase 5B.1A, with final designer polish reserved for Phase 6.)
 - `frontend/src/sharedStyles.js` is an unused legacy inline-style file and should not be imported in new components.
 
 ---

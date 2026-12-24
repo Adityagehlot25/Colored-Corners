@@ -23,5 +23,6 @@ router.post('/forgot-password', authLimiter, authController.forgotPassword);
 router.post('/reset-password/:token', authLimiter, authController.resetPassword);
 
 router.put('/update-role', protect, authController.updateRole);
+router.get('/me', protect, authController.getMe);
 
 module.exports = router;
