@@ -199,8 +199,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `OrderHistory.jsx`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
 
 #### CC-026 — Consistent API base URL configuration
-- **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Partially Resolved (`SignIn`, `SignUp`, `PendingVerification`, `ForgotPassword`, `ResetPassword` include fallback; `AdminDashboard`, `VerifyEmail`, `ChooseRole` remain open) | **Scheduling:** Deferred
-- **Issue:** `AdminDashboard.jsx`, `VerifyEmail.jsx`, and `ChooseRole.jsx` still omit the `|| 'http://localhost:8080'` fallback used elsewhere. (`SignIn.jsx`, `ForgotPassword.jsx`, and `ResetPassword.jsx` now include it as part of Phase 5B.1B.) See [CURRENT_STATE.md](./CURRENT_STATE.md).
+- **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Partially Resolved (`SignIn`, `SignUp`, `PendingVerification`, `ForgotPassword`, `ResetPassword`, `VerifyEmail` include fallback; `AdminDashboard`, `ChooseRole` remain open) | **Scheduling:** Deferred
+- **Issue:** `AdminDashboard.jsx` and `ChooseRole.jsx` still omit the `|| 'http://localhost:8080'` fallback used elsewhere. (`SignIn.jsx`, `ForgotPassword.jsx`, and `ResetPassword.jsx` were updated in Phase 5B.1B; `VerifyEmail.jsx` was updated during Batch 01A manual testing.) See [CURRENT_STATE.md](./CURRENT_STATE.md).
 - **Files:** `frontend/src/pages/*.jsx`, `frontend/src/context/CartContext.jsx`.
 
 #### CC-027 — Checkout pricing pipeline

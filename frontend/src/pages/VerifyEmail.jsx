@@ -1,30 +1,61 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 
-
-const backendUrl = import.meta.env.VITE_BACKEND_URL;
+const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
 export default function VerifyEmail() {
   const { token } = useParams();
   const navigate = useNavigate();
   const [status, setStatus] = useState('Verifying your email...');
   const [isVerifying, setIsVerifying] = useState(true);
+  const [isSuccess, setIsSuccess] = useState(false);
+
+  const requestedTokenRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const redirectTimerRef = useRef(null);
 
   useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!token || requestedTokenRef.current === token) {
+      return;
+    }
+    requestedTokenRef.current = token;
+
     const verifyToken = async () => {
       try {
         await axios.get(`${backendUrl}/auth/verify-email/${token}`);
         sessionStorage.removeItem('pendingVerificationEmail');
         sessionStorage.removeItem('pendingVerificationEmailSent');
-        setStatus('✅ Email verified successfully! Redirecting to login...');
-        setTimeout(() => navigate('/signin'), 3000);
+        if (!isMountedRef.current) return;
+        setIsSuccess(true);
+        setStatus('✅ Email verified successfully! Redirecting to sign in...');
+        redirectTimerRef.current = setTimeout(() => {
+          if (isMountedRef.current) {
+            navigate('/signin', {
+              state: { notice: 'Your email has been verified. You can now sign in.' },
+            });
+          }
+        }, 2500);
       } catch (err) {
+        if (!isMountedRef.current) return;
+        setIsSuccess(false);
         setStatus(`❌ ${err.response?.data?.message || 'Verification failed.'}`);
       } finally {
-        setIsVerifying(false);
+        if (isMountedRef.current) {
+          setIsVerifying(false);
+        }
       }
     };
     verifyToken();
@@ -65,10 +96,13 @@ export default function VerifyEmail() {
             {status}
           </div>
 
-          {!isVerifying && status.startsWith('❌') && (
+          {!isVerifying && (
             <div className="text-center lg:text-left">
-              <Link to="/signin" className="text-[var(--text-label-eyebrow-m)] leading-[var(--text-label-eyebrow-m--line-height)] tracking-[var(--text-label-eyebrow-m--letter-spacing)] lg:text-[var(--text-label-eyebrow-d)] lg:leading-[var(--text-label-eyebrow-d--line-height)] lg:tracking-[var(--text-label-eyebrow-d--letter-spacing)] text-[#5C5140]/70 underline decoration-[#5C5140]/40 underline-offset-4 hover:text-[#3A332B] transition-colors">
-                Back to Sign In
+              <Link
+                to="/signin"
+                className="text-[var(--text-label-eyebrow-m)] leading-[var(--text-label-eyebrow-m--line-height)] tracking-[var(--text-label-eyebrow-m--letter-spacing)] lg:text-[var(--text-label-eyebrow-d)] lg:leading-[var(--text-label-eyebrow-d--line-height)] lg:tracking-[var(--text-label-eyebrow-d--letter-spacing)] text-[#5C5140]/80 underline decoration-[#5C5140]/40 underline-offset-4 hover:text-[#3A332B] transition-colors"
+              >
+                {isSuccess ? 'Go to Sign In now' : 'Back to Sign In'}
               </Link>
             </div>
           )}

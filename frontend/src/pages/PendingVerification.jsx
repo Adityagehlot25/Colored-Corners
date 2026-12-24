@@ -63,11 +63,18 @@ export default function PendingVerification() {
         res.data?.message || 'Verification email resent successfully! Check your inbox.'
       );
     } catch (err) {
-      setStatusType('error');
-      setStatusMessage(
+      const serverMessage =
         err.response?.data?.message ||
-          'We could not send the verification email right now. Please try again later.'
-      );
+        'We could not send the verification email right now. Please try again later.';
+      if (err.response?.status === 400 && /already verified/i.test(serverMessage)) {
+        sessionStorage.removeItem('pendingVerificationEmail');
+        sessionStorage.removeItem('pendingVerificationEmailSent');
+        setStatusType('success');
+        setStatusMessage(serverMessage);
+      } else {
+        setStatusType('error');
+        setStatusMessage(serverMessage);
+      }
     } finally {
       resendingRef.current = false;
       setIsResending(false);
