@@ -1,39 +1,74 @@
-const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const {
+  extractBearerToken,
+  verifyAuthToken,
+  isSessionVersionValid,
+  isDatabaseUnavailableError,
+} = require('../utils/jwt');
 
 /**
  * Middleware to protect routes.
- * Checks for a valid JWT in the Authorization header and re-fetches the user from PostgreSQL.
+ * Separates credential/token failures (401) from suspended accounts (403),
+ * temporary database outages (503), and unexpected server errors (500).
  */
 exports.protect = async (req, res, next) => {
-  try {
-    let token;
-
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      token = req.headers.authorization.split(' ')[1];
-    }
-
-    if (!token) {
-      return res.status(401).json({ message: 'Not authorized to access this route. Please log in.' });
-    }
-
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-
-    const currentUser = await User.findByPk(decoded.id);
-    if (!currentUser) {
-      return res.status(401).json({ message: 'The user belonging to this token no longer exists.' });
-    }
-
-    if (currentUser.isSuspended) {
-      return res.status(403).json({ message: 'Your account has been suspended by an Administrator.' });
-    }
-
-    req.user = currentUser;
-    return next();
-  } catch (error) {
-    console.error('Auth Middleware Error:', error.message);
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (!bearer.present) {
+    return res.status(401).json({ message: 'Not authorized to access this route. Please log in.' });
+  }
+  if (!bearer.validFormat) {
     return res.status(401).json({ message: 'Invalid or expired token.' });
   }
+
+  const verification = verifyAuthToken(bearer.token);
+  if (!verification.ok) {
+    if (verification.kind === 'invalid_token') {
+      return res.status(401).json({ message: verification.message });
+    }
+    console.error('Auth Verification Error: unexpected authentication configuration or runtime failure.');
+    return res.status(500).json({ message: 'Internal server error.' });
+  }
+
+  let currentUser;
+  try {
+    currentUser = await User.findByPk(verification.decoded.id);
+  } catch (dbError) {
+    const unavailable = isDatabaseUnavailableError(dbError);
+    console.error('Auth User Lookup Error:', dbError?.name || 'Error');
+    return res.status(unavailable ? 503 : 500).json({
+      message: unavailable
+        ? 'Authentication service is temporarily unavailable. Please try again.'
+        : 'Internal server error.',
+    });
+  }
+
+  if (!currentUser) {
+    return res.status(401).json({ message: 'The user belonging to this token no longer exists.' });
+  }
+
+  const versionCheck = isSessionVersionValid(
+    verification.tokenSessionVersion,
+    currentUser.sessionVersion
+  );
+  if (versionCheck.invalidDbState) {
+    console.error('Auth Session State Error: invalid user sessionVersion in database.');
+    return res.status(500).json({ message: 'Internal server error.' });
+  }
+  if (!versionCheck.valid) {
+    return res.status(401).json({ message: 'Your session is no longer valid. Please sign in again.' });
+  }
+
+  if (currentUser.isSuspended) {
+    return res.status(403).json({ message: 'Your account has been suspended by an Administrator.' });
+  }
+
+  req.user = currentUser;
+  req.auth = {
+    userId: currentUser.id,
+    sessionVersion: currentUser.sessionVersion,
+    tokenSessionVersion: verification.tokenSessionVersion,
+  };
+  return next();
 };
 
 /**

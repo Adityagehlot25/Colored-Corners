@@ -169,8 +169,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 ## Medium-Priority Improvements
 
 #### CC-020 — Customer profile identity display
-- **Severity:** P2 | **Benefit:** High (accurate display of signed-in user info) | **Effort:** S | **Verification:** Resolved Locally (`Phase 5B.1A`) | **Scheduling:** Completed Locally (`Phase 5B.1A` — Pending Owner Acceptance)
-- **Resolution:** Added authenticated `GET /auth/me` (`authRoutes.js`, `authController.getMe`) backed by `protect` (`req.user` DB re-fetch, allowlisted `{ user: { id, firstName, lastName, email, role, emailStatus, isApprovedSeller } }`, private `no-store` cache headers, zero secret leakage) and updated `Profile.jsx` (`accountApi.js`, `accountProfile.js`) to retrieve identity from `GET /auth/me` without JWT decoding, handle loading/retry/session errors, align Seller Hub visibility with `requireInternalSeller`, and adopt functional-first Warm Boutique Cream styling (`ADR-025`). Verified via `phase5b1aAuthMe.test.js`, `phase5b1aAccountProfile.test.js`, and Headless Chrome CDP checks (`320px`–`1440px`).
+- **Severity:** P2 | **Benefit:** High (accurate display of signed-in user info) | **Effort:** S | **Verification:** Resolved (`Phase 5B.1A` Owner Verified; `Phase 5B.1B Batch 01` Local) | **Scheduling:** Completed (`Phase 5B.1A` pushed at `825bd3f88d3644a228e6c8b08831e8352cc7b74b`; `5B.1B Batch 01` pending owner acceptance)
+- **Resolution:** Phase 5B.1A resolved read-only identity display via `GET /auth/me` and `Profile.jsx`; Phase 5B.1B — Batch 01 extended `/auth/me` with `canChangePassword`, added `PATCH /auth/me` name editing, Migration `008` `sessionVersion` revocation, unified password policy, `POST /auth/change-password`, and hardened password recovery.
 - **Files:** `backend/src/controllers/authController.js`, `backend/src/routes/authRoutes.js`, `frontend/src/utils/accountApi.js`, `frontend/src/utils/accountProfile.js`, `frontend/src/pages/Profile.jsx`.
 
 #### CC-021 — Guest cart merge during Google OAuth
@@ -199,8 +199,8 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 - **Files:** `frontend/src/pages/Profile.jsx`, `AdminDashboard.jsx`, `Checkout.jsx`, `OrderHistory.jsx`, `frontend/src/pages/seller/SellerOrdersPage.jsx`, `frontend/src/index.css`, `sharedStyles.js`.
 
 #### CC-026 — Consistent API base URL configuration
-- **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `SignIn.jsx`, `SignUp.jsx`, `AdminDashboard.jsx`, `ResetPassword.jsx`, `VerifyEmail.jsx`, `ForgotPassword.jsx`, `PendingVerification.jsx`, and `ChooseRole.jsx` omit the `|| 'http://localhost:8080'` fallback used elsewhere. See [CURRENT_STATE.md](./CURRENT_STATE.md#4-known-bugs-technical-debt--inconsistencies).
+- **Severity:** P2 | **Benefit:** Medium (reliable API resolution across environments) | **Effort:** S | **Verification:** Partially Resolved (`SignIn`, `SignUp`, `PendingVerification`, `ForgotPassword`, `ResetPassword` include fallback; `AdminDashboard`, `VerifyEmail`, `ChooseRole` remain open) | **Scheduling:** Deferred
+- **Issue:** `AdminDashboard.jsx`, `VerifyEmail.jsx`, and `ChooseRole.jsx` still omit the `|| 'http://localhost:8080'` fallback used elsewhere. (`SignIn.jsx`, `ForgotPassword.jsx`, and `ResetPassword.jsx` now include it as part of Phase 5B.1B.) See [CURRENT_STATE.md](./CURRENT_STATE.md).
 - **Files:** `frontend/src/pages/*.jsx`, `frontend/src/context/CartContext.jsx`.
 
 #### CC-027 — Checkout pricing pipeline
@@ -318,7 +318,7 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 #### CC-039 — Lint and legacy utility cleanup
 - **Severity:** P3 | **Benefit:** Medium (cleaner, lint-compliant codebase) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `cd frontend && npm run lint` reports 19 problems (17 errors, 2 warnings) across legacy frontend files; `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md).
+- **Issue:** `cd frontend && npm run lint` reports 11 problems (11 errors, 0 warnings) across legacy frontend files (`SignIn.jsx` unused `React` error eliminated in Phase 5B.1B); `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md).
 - **Files:** `frontend/eslint.config.js`, `frontend/src/sharedStyles.js`, `CartContext.jsx`, `Profile.jsx`, `SellerDashboard.jsx`.
 
 #### CC-040 — Documentation and implementation reconciliation

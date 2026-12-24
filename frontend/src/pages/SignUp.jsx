@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import PasswordField from '../components/common/PasswordField';
+import { PASSWORD_POLICY_SUMMARY, validateNewPassword } from '../utils/passwordPolicy';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -11,23 +13,33 @@ export default function SignUpPage() {
   const [lastName, setLastName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordError, setPasswordError] = useState('');
   const [error, setError] = useState('');
   const [isDuplicateEmail, setIsDuplicateEmail] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const submittingRef = useRef(false);
+  const passwordInputRef = useRef(null);
   const navigate = useNavigate();
 
   const handleRegister = async (e) => {
     e.preventDefault();
     if (submittingRef.current) return;
 
+    const normalizedEmail = email.trim().toLowerCase();
+    const policyCheck = validateNewPassword(password, { email: normalizedEmail });
+    if (!policyCheck.ok) {
+      setPasswordError(policyCheck.message);
+      setError('');
+      passwordInputRef.current?.focus();
+      return;
+    }
+
     submittingRef.current = true;
     setIsSubmitting(true);
+    setPasswordError('');
     setError('');
     setIsDuplicateEmail(false);
-
-    const normalizedEmail = email.trim().toLowerCase();
 
     try {
       const res = await axios.post(
@@ -108,7 +120,7 @@ export default function SignUpPage() {
         </div>
 
         {/* Right Column: Registration Section */}
-        <div className="flex flex-col w-full max-w-[479px] h-[689px] justify-center gap-[40px] shrink-0">
+        <div className="flex flex-col w-full max-w-[479px] min-h-[689px] justify-center gap-[40px] shrink-0">
           {/* Headline + Subtext */}
           <div className="flex flex-col gap-2 text-center lg:text-left">
             <h1 className="text-[42px] leading-[110%] text-[#3A332B] font-serif tracking-tight">
@@ -151,13 +163,14 @@ export default function SignUpPage() {
           )}
 
           {/* Input Container + CTA */}
-          <form onSubmit={handleRegister} aria-busy={isSubmitting} className="flex flex-col gap-4">
+          <form onSubmit={handleRegister} noValidate aria-busy={isSubmitting} className="flex flex-col gap-4">
             {/* Row: First & Last Name */}
             <div className="flex gap-4">
               <input
                 type="text"
                 required
                 disabled={isSubmitting}
+                autoComplete="given-name"
                 value={firstName}
                 onChange={(e) => setFirstName(e.target.value)}
                 placeholder="First Name"
@@ -167,6 +180,7 @@ export default function SignUpPage() {
                 type="text"
                 required
                 disabled={isSubmitting}
+                autoComplete="family-name"
                 value={lastName}
                 onChange={(e) => setLastName(e.target.value)}
                 placeholder="Last Name"
@@ -179,6 +193,7 @@ export default function SignUpPage() {
               type="email"
               required
               disabled={isSubmitting}
+              autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="Eg. johndoe@gmail.com"
@@ -186,15 +201,23 @@ export default function SignUpPage() {
             />
 
             {/* Password */}
-            <input
-              type="password"
-              required
-              minLength={6}
-              disabled={isSubmitting}
+            <PasswordField
+              ref={passwordInputRef}
+              id="signup-password"
+              name="password"
+              label="Password"
+              hideLabel
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value);
+                if (passwordError) setPasswordError('');
+              }}
+              autoComplete="new-password"
               placeholder="Create Password"
-              className="w-full h-[51px] px-4 rounded-[10px] bg-white border border-[#E8E1D3] focus:border-[#5C5140] outline-none placeholder:text-[#5C5140]/50 text-[15px] transition-all shadow-sm disabled:opacity-70"
+              required
+              disabled={isSubmitting}
+              hint={PASSWORD_POLICY_SUMMARY}
+              error={passwordError}
             />
 
             {/* Submit Button */}

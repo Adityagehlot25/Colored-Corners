@@ -55,7 +55,16 @@ describe('Phase 5B.1A Integration: GET /auth/me Authenticated Customer Identity'
       assert.deepEqual(Object.keys(res.data), ['user']);
       assert.deepEqual(
         Object.keys(res.data.user).sort(),
-        ['email', 'emailStatus', 'firstName', 'id', 'isApprovedSeller', 'lastName', 'role']
+        [
+          'canChangePassword',
+          'email',
+          'emailStatus',
+          'firstName',
+          'id',
+          'isApprovedSeller',
+          'lastName',
+          'role',
+        ]
       );
 
       assert.deepEqual(res.data.user, {
@@ -66,10 +75,12 @@ describe('Phase 5B.1A Integration: GET /auth/me Authenticated Customer Identity'
         role: 'CUSTOMER',
         emailStatus: 'VERIFIED',
         isApprovedSeller: false,
+        canChangePassword: true,
       });
 
       const forbiddenKeys = [
         'passwordHash',
+        'sessionVersion',
         'verificationToken',
         'verificationTokenExpires',
         'resetPasswordToken',
@@ -204,6 +215,7 @@ describe('Phase 5B.1A Integration: GET /auth/me Authenticated Customer Identity'
       role: 'SELLER',
       emailStatus: 'UNVERIFIED',
       isApprovedSeller: false,
+      canChangePassword: true,
     });
 
     // Update DB record directly without re-issuing JWT
@@ -225,6 +237,7 @@ describe('Phase 5B.1A Integration: GET /auth/me Authenticated Customer Identity'
       role: 'SELLER',
       emailStatus: 'VERIFIED',
       isApprovedSeller: true,
+      canChangePassword: true,
     });
   });
 });

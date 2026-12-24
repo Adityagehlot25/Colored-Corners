@@ -70,6 +70,15 @@ const User = sequelize.define('User', {
     type: DataTypes.BOOLEAN,
     defaultValue: false
   },
+  sessionVersion: {
+    type: DataTypes.INTEGER,
+    allowNull: false,
+    defaultValue: 0,
+    validate: {
+      isInt: true,
+      min: 0,
+    },
+  },
   isApprovedSeller: {
     type: DataTypes.BOOLEAN,
     allowNull: false,

@@ -55,7 +55,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
   });
 
   it('initializes a fresh isolated database cleanly and is idempotent on repeat runs', async () => {
-    assert.equal(expectedMigrationFiles.length, 7);
+    assert.equal(expectedMigrationFiles.length, 8);
     assert.equal(
       expectedMigrationFiles[3],
       '202612040004_phase4a_variant_commerce_foundation.js'
@@ -71,6 +71,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
     assert.equal(
       expectedMigrationFiles[6],
       '202612050007_phase4d_refund_accounting_and_cancellation.js'
+    );
+    assert.equal(
+      expectedMigrationFiles[7],
+      '202612240008_phase5b1b_user_session_version.js'
     );
 
     await recreateTestDb(adminSeq, FRESH_DB);
@@ -740,6 +744,7 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       assert.deepEqual(migRes.executed, [
         '202612050006_phase4c_checkout_payments_lifecycle.js',
         '202612050007_phase4d_refund_accounting_and_cancellation.js',
+        '202612240008_phase5b1b_user_session_version.js',
       ]);
 
       // Historical rows remain intact
@@ -826,7 +831,10 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       );
 
       const migRes = await runMigrations(seq);
-      assert.deepEqual(migRes.executed, ['202612050007_phase4d_refund_accounting_and_cancellation.js']);
+      assert.deepEqual(migRes.executed, [
+        '202612050007_phase4d_refund_accounting_and_cancellation.js',
+        '202612240008_phase5b1b_user_session_version.js',
+      ]);
 
       // Re-running migration step on upgraded DB is a clean no-op
       const migAgain = await runMigrations(seq);
@@ -878,6 +886,80 @@ describe('Migration Verification Tests (Isolated Fresh, Legacy & Phase 3 Databas
       );
       assert.equal(orderCols.cancelledAt, null);
       assert.equal(orderCols.inventoryRestoredAt, null);
+    } finally {
+      await seq.close();
+    }
+  });
+
+  it('upgrades a Phase 4D database cleanly with Migration 008 sessionVersion defaults and constraint', async () => {
+    const mig8Db = 'colored_corners_mig_phase3_test';
+    await recreateTestDb(adminSeq, mig8Db);
+    const seq = new Sequelize(`postgres://sidchauhan@127.0.0.1:5432/${mig8Db}`, {
+      dialect: 'postgres',
+      logging: false,
+    });
+
+    try {
+      await runMigrations(seq, {
+        onlyFiles: [
+          '202612030001_initial_legacy_schema_baseline.js',
+          '202612030002_phase1_product_variants_and_seller_approval.js',
+          '202612030003_phase2_product_images.js',
+          '202612040004_phase4a_variant_commerce_foundation.js',
+          '202612050005_phase4b_cart_identity_uniqueness.js',
+          '202612050006_phase4c_checkout_payments_lifecycle.js',
+          '202612050007_phase4d_refund_accounting_and_cancellation.js',
+        ],
+      });
+
+      const userId = crypto.randomUUID();
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES (:userId, 'm8_existing@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, NOW(), NOW());`,
+        { replacements: { userId } }
+      );
+
+      const migRes = await runMigrations(seq);
+      assert.deepEqual(migRes.executed, ['202612240008_phase5b1b_user_session_version.js']);
+
+      // Re-run is a safe no-op
+      const migAgain = await runMigrations(seq);
+      assert.equal(migAgain.executed.length, 0);
+
+      // Existing user defaulted to sessionVersion = 0
+      const [[existing]] = await seq.query(
+        `SELECT "sessionVersion" FROM users WHERE id = :userId;`,
+        { replacements: { userId } }
+      );
+      assert.equal(existing.sessionVersion, 0);
+
+      // Newly inserted user without explicit sessionVersion defaults to 0
+      const newUserId = crypto.randomUUID();
+      await seq.query(
+        `INSERT INTO users (id, email, role, "authProvider", "emailStatus", "isApprovedSeller", "createdAt", "updatedAt")
+         VALUES (:newUserId, 'm8_new@test.local', 'CUSTOMER', 'local', 'VERIFIED', false, NOW(), NOW());`,
+        { replacements: { newUserId } }
+      );
+      const [[newUser]] = await seq.query(
+        `SELECT "sessionVersion" FROM users WHERE id = :newUserId;`,
+        { replacements: { newUserId } }
+      );
+      assert.equal(newUser.sessionVersion, 0);
+
+      // Non-null and non-negative constraints enforced at PostgreSQL layer
+      await assert.rejects(
+        () =>
+          seq.query(`UPDATE users SET "sessionVersion" = -1 WHERE id = :userId;`, {
+            replacements: { userId },
+          }),
+        (err) => err.parent?.constraint === 'users_session_version_non_negative_chk'
+      );
+      await assert.rejects(
+        () =>
+          seq.query(`UPDATE users SET "sessionVersion" = NULL WHERE id = :userId;`, {
+            replacements: { userId },
+          })
+      );
     } finally {
       await seq.close();
     }

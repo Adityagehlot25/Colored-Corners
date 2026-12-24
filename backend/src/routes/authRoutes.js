@@ -2,8 +2,11 @@ const express = require('express');
 const router = express.Router();
 const authController = require('../controllers/authController');
 const { protect } = require('../middlewares/authMiddleware');
-// Import the new rate limiter
-const { authLimiter } = require('../middlewares/rateLimiter');
+const {
+  authLimiter,
+  changePasswordAccountLimiter,
+  changePasswordIpLimiter,
+} = require('../middlewares/rateLimiter');
 
 // The endpoint the frontend redirects the user to (normally handled by frontend directly, but good for SSR)
 router.get('/google/login', (req, res) => {
@@ -24,5 +27,13 @@ router.post('/reset-password/:token', authLimiter, authController.resetPassword)
 
 router.put('/update-role', protect, authController.updateRole);
 router.get('/me', protect, authController.getMe);
+router.patch('/me', protect, authController.updateMe);
+router.post(
+  '/change-password',
+  protect,
+  changePasswordAccountLimiter,
+  changePasswordIpLimiter,
+  authController.changePassword
+);
 
 module.exports = router;

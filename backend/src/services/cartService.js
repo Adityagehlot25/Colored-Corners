@@ -1,5 +1,4 @@
 const crypto = require('crypto');
-const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
 const {
   sequelize,
@@ -9,6 +8,12 @@ const {
   Product,
   ProductVariant,
 } = require('../models');
+const {
+  extractBearerToken,
+  verifyAuthToken,
+  isSessionVersionValid,
+  isDatabaseUnavailableError,
+} = require('../utils/jwt');
 const { INVENTORY_MODES } = require('../constants/productConstants');
 const { isVariantStorefrontEnabled } = require('../config/featureFlags');
 const { isValidUuid, priceStringToPaise } = require('../validators/productValidator');
@@ -51,33 +56,53 @@ async function getDbNow(transaction = null) {
  * - Otherwise, validates x-guest-id (or optional fallback guestId) against GUEST_ID_REGEX.
  */
 async function resolveCartIdentity(req, { allowBodyGuestId = false } = {}) {
-  const authHeader = req.headers?.authorization;
-  if (authHeader !== undefined) {
-    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
-      throw new AppError(401, 'Invalid authorization header format.');
-    }
-    const token = authHeader.slice(7).trim();
-    if (!token) {
-      throw new AppError(401, 'Authentication token is missing.');
-    }
-
-    let decoded;
-    try {
-      decoded = jwt.verify(token, process.env.JWT_SECRET);
-    } catch {
+  const bearer = extractBearerToken(req.headers?.authorization);
+  if (bearer.present) {
+    if (!bearer.validFormat) {
       throw new AppError(401, 'Invalid or expired authentication token.');
     }
 
-    if (!decoded || !isValidUuid(decoded.id)) {
-      throw new AppError(401, 'Invalid authentication token payload.');
+    const verification = verifyAuthToken(bearer.token);
+    if (!verification.ok) {
+      if (verification.kind === 'invalid_token') {
+        throw new AppError(401, 'Invalid or expired authentication token.');
+      }
+      console.error('Cart Auth Verification Error: unexpected authentication failure.');
+      throw new AppError(500, 'Internal server error.');
     }
 
-    const user = await User.findByPk(decoded.id, {
-      attributes: ['id', 'role', 'emailStatus', 'isSuspended'],
-    });
+    let user;
+    try {
+      user = await User.findByPk(verification.decoded.id, {
+        attributes: ['id', 'role', 'emailStatus', 'isSuspended', 'sessionVersion'],
+      });
+    } catch (dbError) {
+      const unavailable = isDatabaseUnavailableError(dbError);
+      console.error('Cart Auth User Lookup Error:', dbError?.name || 'Error');
+      throw new AppError(
+        unavailable ? 503 : 500,
+        unavailable
+          ? 'Authentication service is temporarily unavailable. Please try again.'
+          : 'Internal server error.'
+      );
+    }
+
     if (!user) {
       throw new AppError(401, 'The user belonging to this token no longer exists.');
     }
+
+    const versionCheck = isSessionVersionValid(
+      verification.tokenSessionVersion,
+      user.sessionVersion
+    );
+    if (versionCheck.invalidDbState) {
+      console.error('Cart Auth Session State Error: invalid user sessionVersion in database.');
+      throw new AppError(500, 'Internal server error.');
+    }
+    if (!versionCheck.valid) {
+      throw new AppError(401, 'Your session is no longer valid. Please sign in again.');
+    }
+
     if (user.isSuspended) {
       throw new AppError(403, 'Your account has been suspended by an Administrator.');
     }

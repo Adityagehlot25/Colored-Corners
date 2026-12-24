@@ -181,7 +181,7 @@ describe('Authorization & Adversarial Security Tests', () => {
     const regSeller = await jsonRequest(srv.baseUrl, 'POST', '/auth/register', {
       body: {
         email: 'escalate_seller@test.local',
-        password: 'Password123!',
+        password: 'BlockedEscalationPass!2026',
         firstName: 'Bad',
         lastName: 'Actor',
         role: 'SELLER',
@@ -192,7 +192,7 @@ describe('Authorization & Adversarial Security Tests', () => {
     const regAdmin = await jsonRequest(srv.baseUrl, 'POST', '/auth/register', {
       body: {
         email: 'escalate_admin@test.local',
-        password: 'Password123!',
+        password: 'BlockedEscalationPass!2026',
         firstName: 'Bad',
         lastName: 'Actor',
         role: 'ADMIN',

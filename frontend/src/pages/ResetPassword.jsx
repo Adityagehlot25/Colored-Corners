@@ -1,38 +1,106 @@
-import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import PasswordField from '../components/common/PasswordField';
+import { PASSWORD_POLICY_SUMMARY, validateNewPassword } from '../utils/passwordPolicy';
 
-const backendUrl = import.meta.env.VITE_BACKEND_URL;
+const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
 export default function ResetPassword() {
   const { token } = useParams();
   const navigate = useNavigate();
+
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  const submittingRef = useRef(false);
+  const redirectTimerRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const newPasswordInputRef = useRef(null);
+  const confirmPasswordInputRef = useRef(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleReset = async (e) => {
     e.preventDefault();
-    setIsSubmitting(true);
+    if (submittingRef.current) return;
+
     setMessage('');
     setError('');
 
+    const errors = {};
+    const policyCheck = validateNewPassword(newPassword);
+    if (!policyCheck.ok) {
+      errors.newPassword = policyCheck.message;
+    }
+    if (confirmPassword.length === 0) {
+      errors.confirmPassword = 'Please confirm your new password.';
+    } else if (confirmPassword !== newPassword) {
+      errors.confirmPassword = 'New password and confirmation do not match.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      if (errors.newPassword) {
+        newPasswordInputRef.current?.focus();
+      } else {
+        confirmPasswordInputRef.current?.focus();
+      }
+      return;
+    }
+
+    setFieldErrors({});
+    submittingRef.current = true;
+    setIsSubmitting(true);
+
     try {
-      const res = await axios.post(`${backendUrl}/auth/reset-password/${token}`, { newPassword });
-      setMessage(`✅ ${res.data.message}`);
-      setTimeout(() => navigate('/signin'), 3000);
+      // Never clear localStorage token here: reset may be run for a different account or while signed out.
+      const res = await axios.post(
+        `${backendUrl}/auth/reset-password/${token}`,
+        { newPassword },
+        { timeout: 15000 }
+      );
+      if (!isMountedRef.current) return;
+
+      setNewPassword('');
+      setConfirmPassword('');
+      setMessage(res.data?.message || 'Password has been reset successfully! You can now log in.');
+      redirectTimerRef.current = setTimeout(() => {
+        if (isMountedRef.current) {
+          navigate('/signin', {
+            state: {
+              notice: 'Your password has been reset. Please sign in with your new password.',
+            },
+          });
+        }
+      }, 2500);
     } catch (err) {
-      setError(`❌ ${err.response?.data?.message || 'Password reset failed'}`);
+      if (!isMountedRef.current) return;
+      setError(err.response?.data?.message || 'Password reset failed. Please request a new link.');
     } finally {
-      setIsSubmitting(false);
+      submittingRef.current = false;
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
   return (
-    <div className="relative flex flex-col w-full min-h-screen bg-[#FFF9EE] text-[#5C5140] overflow-x-hidden font-sans">
+    <div className="relative flex flex-col w-full min-h-screen bg-[#FFF9EE] text-[#5C5140] overflow-x-hidden font-inter">
       {/* Background Dot Grid */}
       <div
         className="absolute top-[80px] left-0 w-full h-[800px] pointer-events-none"
@@ -41,52 +109,116 @@ export default function ResetPassword() {
           backgroundImage: 'radial-gradient(rgba(92, 80, 64, 0.15) 1.5px, transparent 1.5px)',
           backgroundSize: '16px 16px',
           maskImage: 'linear-gradient(180deg, black 60%, transparent 100%)',
-          WebkitMaskImage: 'linear-gradient(180deg, black 60%, transparent 100%)'
+          WebkitMaskImage: 'linear-gradient(180deg, black 60%, transparent 100%)',
         }}
       />
 
-      <div className="relative z-20"><Navbar /></div>
+      <div className="relative z-20">
+        <Navbar />
+      </div>
 
-      <section className="relative z-10 flex flex-col lg:flex-row w-full max-w-[1440px] mx-auto pt-[64px] pb-[100px] px-[49px] gap-[64px] justify-center items-center lg:items-start">
-        
+      <section className="relative z-10 flex flex-col lg:flex-row w-full max-w-[1440px] mx-auto pt-[48px] sm:pt-[64px] pb-[80px] sm:pb-[100px] px-4 sm:px-8 lg:px-[49px] gap-[40px] lg:gap-[64px] justify-center items-center lg:items-start">
         {/* Left Column */}
-        <div className="w-full max-w-[682px] h-[689px] shrink-0 flex items-center justify-center">
-          <img src="/Illustration.svg" alt="Reset Password" className="w-full h-full object-contain mix-blend-multiply drop-shadow-sm" />
+        <div className="hidden sm:flex w-full max-w-[682px] lg:h-[689px] shrink-0 items-center justify-center">
+          <img
+            src="/Illustration.svg"
+            alt="Reset Password"
+            className="w-full h-full object-contain mix-blend-multiply drop-shadow-sm"
+          />
         </div>
 
         {/* Right Column */}
-        <div className="flex flex-col w-full max-w-[479px] h-[689px] justify-center gap-[40px] shrink-0">
+        <div className="flex flex-col w-full max-w-[479px] lg:min-h-[689px] justify-center gap-[32px] shrink-0 min-w-0">
           <div className="flex flex-col gap-2 text-center lg:text-left">
-            <h1 className="text-[var(--text-heading-xxl-m)] leading-[var(--text-heading-xxl-m--line-height)] tracking-[var(--text-heading-xxl-m--letter-spacing)] lg:text-[var(--text-heading-xxl-d)] lg:leading-[var(--text-heading-xxl-d--line-height)] lg:tracking-[var(--text-heading-xxl-d--letter-spacing)] text-[#3A332B] font-serif">Set New Password</h1>
-            <p className="text-[#5C5140]/80 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] max-w-[380px]">
-              Enter your new password below. Ensure it is secure.
+            <h1 className="font-instrument text-[38px] sm:text-[48px] leading-[110%] text-[#3A332B]">
+              Set New Password
+            </h1>
+            <p className="font-inter text-[#5C5140]/85 text-[14px] sm:text-[15px] leading-[150%] max-w-[420px]">
+              Choose a new password for your account. Resetting your password signs out all active
+              sessions for that account.
             </p>
           </div>
 
-          {error && <div className="w-full p-3 rounded-lg bg-red-50 border border-red-200 text-red-600 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] text-center">{error}</div>}
-          {message && <div className="w-full p-3 rounded-lg bg-green-50 border border-green-200 text-green-700 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] text-center">{message}</div>}
+          {error && (
+            <div
+              role="alert"
+              className="w-full p-3.5 rounded-lg bg-[#FCECE9] border border-[#E8BEB7] text-[#9A3424] font-inter text-[14px] text-center"
+            >
+              {error}
+            </div>
+          )}
 
-          <form onSubmit={handleReset} className="flex flex-col gap-4">
-            <input 
-              type="password" 
-              required 
-              minLength="6" 
-              placeholder="New Password"
-              value={newPassword} 
-              onChange={(e) => setNewPassword(e.target.value)} 
-              className="w-full h-[51px] px-4 rounded-[10px] bg-white border border-[#E8E1D3] focus:border-[#5C5140] outline-none placeholder:text-[#5C5140]/50 text-[var(--text-body-s-m)] leading-[var(--text-body-s-m--line-height)] tracking-[var(--text-body-s-m--letter-spacing)] lg:text-[var(--text-body-s-d)] lg:leading-[var(--text-body-s-d--line-height)] lg:tracking-[var(--text-body-s-d--letter-spacing)] transition-all shadow-sm"
+          {message && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="w-full p-3.5 rounded-lg bg-[#EEF5EE] border border-[#C6DEC8] text-[#2F5233] font-inter text-[14px] text-center"
+            >
+              {message}
+            </div>
+          )}
+
+          <form onSubmit={handleReset} noValidate aria-busy={isSubmitting} className="flex flex-col gap-4">
+            <PasswordField
+              ref={newPasswordInputRef}
+              id="reset-new-password"
+              name="newPassword"
+              label="New Password"
+              value={newPassword}
+              onChange={(e) => {
+                setNewPassword(e.target.value);
+                if (fieldErrors.newPassword) {
+                  setFieldErrors((prev) => ({ ...prev, newPassword: '' }));
+                }
+              }}
+              autoComplete="new-password"
+              placeholder="Create a new passphrase"
+              required
+              disabled={isSubmitting || Boolean(message)}
+              hint={PASSWORD_POLICY_SUMMARY}
+              error={fieldErrors.newPassword}
             />
-            
-            <button 
-              type="submit" 
-              disabled={isSubmitting}
-              className={`w-full h-[51px] mt-2 text-[#FFF9EE] rounded-[10px] font-medium text-[var(--text-button-nav-m)] leading-[var(--text-button-nav-m--line-height)] tracking-[var(--text-button-nav-m--letter-spacing)] lg:text-[var(--text-button-nav-d)] lg:leading-[var(--text-button-nav-d--line-height)] lg:tracking-[var(--text-button-nav-d--letter-spacing)] flex items-center justify-center gap-2 transition-all active:scale-[0.98] ${
-                isSubmitting ? 'bg-[#A8A296] cursor-not-allowed' : 'bg-[#5F5444] hover:bg-[#3A332B]'
+
+            <PasswordField
+              ref={confirmPasswordInputRef}
+              id="reset-confirm-password"
+              name="confirmNewPassword"
+              label="Confirm New Password"
+              value={confirmPassword}
+              onChange={(e) => {
+                setConfirmPassword(e.target.value);
+                if (fieldErrors.confirmPassword) {
+                  setFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                }
+              }}
+              autoComplete="new-password"
+              placeholder="Re-enter your new password"
+              required
+              disabled={isSubmitting || Boolean(message)}
+              error={fieldErrors.confirmPassword}
+            />
+
+            <button
+              type="submit"
+              disabled={isSubmitting || Boolean(message)}
+              className={`w-full h-[51px] mt-2 text-[#FFF9EE] rounded-[10px] font-inter font-medium text-[16px] flex items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-[#FFF9EE] ${
+                isSubmitting || Boolean(message)
+                  ? 'bg-[#8A7D6B] cursor-not-allowed'
+                  : 'bg-[#5F5444] hover:bg-[#3A332B] active:scale-[0.98] cursor-pointer'
               }`}
             >
               {isSubmitting ? 'Updating...' : 'Update Password'}
             </button>
           </form>
+
+          <div className="text-center lg:text-left">
+            <Link
+              to="/signin"
+              className="font-inter text-[14px] text-[#5C5140]/80 underline decoration-[#5C5140]/40 underline-offset-4 hover:text-[#3A332B] transition-colors"
+            >
+              Back to Sign In
+            </Link>
+          </div>
         </div>
       </section>
 

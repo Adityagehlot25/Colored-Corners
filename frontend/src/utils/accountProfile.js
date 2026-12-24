@@ -1,3 +1,15 @@
+export const MAX_PROFILE_NAME_LENGTH = 255;
+
+function hasControlCharacters(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeOptionalText(value) {
   if (typeof value !== 'string') return '';
   return value.trim();
@@ -9,6 +21,58 @@ export function extractProfileNames(user) {
   return {
     firstName: firstName || null,
     lastName: lastName || null,
+  };
+}
+
+export function validateProfileNameField(rawValue, fieldLabel) {
+  if (rawValue === null || rawValue === undefined) {
+    return { ok: true, value: null };
+  }
+  if (typeof rawValue !== 'string') {
+    return { ok: false, message: `${fieldLabel} must be text.` };
+  }
+  if (hasControlCharacters(rawValue)) {
+    return { ok: false, message: `${fieldLabel} contains invalid control characters.` };
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0) {
+    return { ok: true, value: null };
+  }
+  if (Array.from(trimmed).length > MAX_PROFILE_NAME_LENGTH) {
+    return {
+      ok: false,
+      message: `${fieldLabel} cannot exceed ${MAX_PROFILE_NAME_LENGTH} characters.`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export function buildProfileNamePatch({ originalUser, firstNameInput, lastNameInput }) {
+  const firstCheck = validateProfileNameField(firstNameInput, 'First name');
+  const lastCheck = validateProfileNameField(lastNameInput, 'Last name');
+
+  const errors = {};
+  if (!firstCheck.ok) errors.firstName = firstCheck.message;
+  if (!lastCheck.ok) errors.lastName = lastCheck.message;
+
+  if (Object.keys(errors).length > 0) {
+    return { ok: false, changed: false, payload: {}, errors };
+  }
+
+  const original = extractProfileNames(originalUser);
+  const payload = {};
+  if (firstCheck.value !== original.firstName) {
+    payload.firstName = firstCheck.value;
+  }
+  if (lastCheck.value !== original.lastName) {
+    payload.lastName = lastCheck.value;
+  }
+
+  return {
+    ok: true,
+    changed: Object.keys(payload).length > 0,
+    payload,
+    errors: {},
   };
 }
 

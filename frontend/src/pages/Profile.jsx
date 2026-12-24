@@ -2,10 +2,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
+import PasswordField from '../components/common/PasswordField';
 import { useCart } from '../context/CartContext';
-import { classifyAccountApiError, fetchAuthenticatedUser } from '../utils/accountApi';
+import {
+  changeAuthenticatedUserPassword,
+  classifyAccountApiError,
+  fetchAuthenticatedUser,
+  updateAuthenticatedUserProfile,
+} from '../utils/accountApi';
 import {
   buildCustomerDisplayName,
+  buildProfileNamePatch,
   canAccessSellerHub,
   extractProfileNames,
   formatAccountRoleLabel,
@@ -13,6 +20,10 @@ import {
   getCustomerInitials,
   shouldApplyAccountResponse,
 } from '../utils/accountProfile';
+import {
+  PASSWORD_POLICY_SUMMARY,
+  validateNewPassword,
+} from '../utils/passwordPolicy';
 
 const EMAIL_BADGE_CLASSES = {
   verified: 'bg-[#EEF5EE] text-[#2F5233] border-[#C6DEC8]',
@@ -30,24 +41,111 @@ export default function Profile() {
   const [user, setUser] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
 
+  // Profile name editing state
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [firstNameDraft, setFirstNameDraft] = useState('');
+  const [lastNameDraft, setLastNameDraft] = useState('');
+  const [nameFieldErrors, setNameFieldErrors] = useState({});
+  const [nameFormError, setNameFormError] = useState('');
+  const [nameSuccessMessage, setNameSuccessMessage] = useState('');
+  const [isSavingName, setIsSavingName] = useState(false);
+
+  // Password change state (kept strictly in memory, never persisted or logged)
+  const [isEditingPassword, setIsEditingPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordFieldErrors, setPasswordFieldErrors] = useState({});
+  const [passwordFormError, setPasswordFormError] = useState('');
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+
   const isMountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
   const requestSeqRef = useRef(0);
+  const nameSaveSeqRef = useRef(0);
+  const passwordSaveSeqRef = useRef(0);
   const abortControllerRef = useRef(null);
+  const nameAbortControllerRef = useRef(null);
+  const passwordAbortControllerRef = useRef(null);
+  const savingNameRef = useRef(false);
+  const savingPasswordRef = useRef(false);
 
-  const cancelInFlightRequest = useCallback(() => {
+  const editNameButtonRef = useRef(null);
+  const firstNameInputRef = useRef(null);
+  const lastNameInputRef = useRef(null);
+  const changePasswordButtonRef = useRef(null);
+  const currentPasswordInputRef = useRef(null);
+  const newPasswordInputRef = useRef(null);
+  const confirmPasswordInputRef = useRef(null);
+
+  const cancelInFlightRequests = useCallback(() => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
+    if (nameAbortControllerRef.current) {
+      nameAbortControllerRef.current.abort();
+      nameAbortControllerRef.current = null;
+    }
+    if (passwordAbortControllerRef.current) {
+      passwordAbortControllerRef.current.abort();
+      passwordAbortControllerRef.current = null;
+    }
   }, []);
+
+  const resetTransientForms = useCallback(() => {
+    nameSaveSeqRef.current += 1;
+    passwordSaveSeqRef.current += 1;
+    savingNameRef.current = false;
+    savingPasswordRef.current = false;
+    if (nameAbortControllerRef.current) {
+      nameAbortControllerRef.current.abort();
+      nameAbortControllerRef.current = null;
+    }
+    if (passwordAbortControllerRef.current) {
+      passwordAbortControllerRef.current.abort();
+      passwordAbortControllerRef.current = null;
+    }
+    setIsEditingName(false);
+    setFirstNameDraft('');
+    setLastNameDraft('');
+    setNameFieldErrors({});
+    setNameFormError('');
+    setNameSuccessMessage('');
+    setIsSavingName(false);
+
+    setIsEditingPassword(false);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordFieldErrors({});
+    setPasswordFormError('');
+    setIsSavingPassword(false);
+  }, []);
+
+  const expireActiveSession = useCallback(
+    (message) => {
+      sessionEpochRef.current += 1;
+      cancelInFlightRequests();
+      resetTransientForms();
+      localStorage.removeItem('token');
+      if (resetSessionCart) {
+        resetSessionCart();
+      }
+      setUser(null);
+      setErrorMessage(message);
+      setViewState('expired');
+    },
+    [cancelInFlightRequests, resetSessionCart, resetTransientForms]
+  );
 
   const loadProfile = useCallback(
     async ({ tokenOverride, showLoading = true } = {}) => {
       const token = tokenOverride ?? localStorage.getItem('token');
       if (!token) {
         sessionEpochRef.current += 1;
-        cancelInFlightRequest();
+        cancelInFlightRequests();
+        resetTransientForms();
         setUser(null);
         setErrorMessage('');
         setViewState('unauthenticated');
@@ -55,7 +153,7 @@ export default function Profile() {
         return;
       }
 
-      cancelInFlightRequest();
+      cancelInFlightRequests();
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -115,12 +213,7 @@ export default function Profile() {
         setErrorMessage(classified.message);
 
         if (classified.kind === 'unauthenticated') {
-          sessionEpochRef.current += 1;
-          localStorage.removeItem('token');
-          if (resetSessionCart) {
-            resetSessionCart();
-          }
-          setViewState('expired');
+          expireActiveSession(classified.message);
           return;
         }
 
@@ -136,7 +229,7 @@ export default function Profile() {
         }
       }
     },
-    [cancelInFlightRequest, navigate, resetSessionCart]
+    [cancelInFlightRequests, expireActiveSession, navigate, resetTransientForms]
   );
 
   useEffect(() => {
@@ -147,7 +240,7 @@ export default function Profile() {
       navigate('/signin?redirect=%2Fprofile', { replace: true });
       return () => {
         isMountedRef.current = false;
-        cancelInFlightRequest();
+        cancelInFlightRequests();
       };
     }
 
@@ -159,9 +252,9 @@ export default function Profile() {
       isMountedRef.current = false;
       clearTimeout(timer);
       sessionEpochRef.current += 1;
-      cancelInFlightRequest();
+      cancelInFlightRequests();
     };
-  }, [cancelInFlightRequest, loadProfile, navigate]);
+  }, [cancelInFlightRequests, loadProfile, navigate]);
 
   useEffect(() => {
     const handleStorageChange = (event) => {
@@ -170,7 +263,8 @@ export default function Profile() {
       }
 
       sessionEpochRef.current += 1;
-      cancelInFlightRequest();
+      cancelInFlightRequests();
+      resetTransientForms();
       setUser(null);
       setErrorMessage('');
 
@@ -189,11 +283,12 @@ export default function Profile() {
 
     window.addEventListener('storage', handleStorageChange);
     return () => window.removeEventListener('storage', handleStorageChange);
-  }, [cancelInFlightRequest, loadProfile, navigate, resetSessionCart]);
+  }, [cancelInFlightRequests, loadProfile, navigate, resetSessionCart, resetTransientForms]);
 
   const handleLogout = () => {
     sessionEpochRef.current += 1;
-    cancelInFlightRequest();
+    cancelInFlightRequests();
+    resetTransientForms();
     setUser(null);
     setErrorMessage('');
     localStorage.removeItem('token');
@@ -203,16 +298,359 @@ export default function Profile() {
     navigate('/signin', { replace: true });
   };
 
+  // --- Personal Information Edit Handlers ---
+  const handleStartEditName = () => {
+    if (!user) return;
+    const names = extractProfileNames(user);
+    setFirstNameDraft(names.firstName || '');
+    setLastNameDraft(names.lastName || '');
+    setNameFieldErrors({});
+    setNameFormError('');
+    setNameSuccessMessage('');
+    setIsEditingName(true);
+    setTimeout(() => {
+      firstNameInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleCancelEditName = () => {
+    nameSaveSeqRef.current += 1;
+    savingNameRef.current = false;
+    if (nameAbortControllerRef.current) {
+      nameAbortControllerRef.current.abort();
+      nameAbortControllerRef.current = null;
+    }
+    setIsSavingName(false);
+    setIsEditingName(false);
+    setFirstNameDraft('');
+    setLastNameDraft('');
+    setNameFieldErrors({});
+    setNameFormError('');
+    setTimeout(() => {
+      editNameButtonRef.current?.focus();
+    }, 0);
+  };
+
+  const handleSaveName = async (event) => {
+    event.preventDefault();
+    if (!user || savingNameRef.current) return;
+
+    setNameFieldErrors({});
+    setNameFormError('');
+    setNameSuccessMessage('');
+
+    const patchCheck = buildProfileNamePatch({
+      originalUser: user,
+      firstNameInput: firstNameDraft,
+      lastNameInput: lastNameDraft,
+    });
+
+    if (!patchCheck.ok) {
+      setNameFieldErrors(patchCheck.errors);
+      if (patchCheck.errors.firstName) {
+        firstNameInputRef.current?.focus();
+      } else if (patchCheck.errors.lastName) {
+        lastNameInputRef.current?.focus();
+      }
+      return;
+    }
+
+    if (!patchCheck.changed) {
+      setNameFormError('No changes to save.');
+      return;
+    }
+
+    const requestToken = localStorage.getItem('token');
+    if (!requestToken) {
+      expireActiveSession('Your session has expired. Please sign in again.');
+      return;
+    }
+
+    if (nameAbortControllerRef.current) {
+      nameAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    nameAbortControllerRef.current = controller;
+
+    const requestEpoch = sessionEpochRef.current;
+    const requestSeq = ++nameSaveSeqRef.current;
+    savingNameRef.current = true;
+    setIsSavingName(true);
+
+    try {
+      const updatedUser = await updateAuthenticatedUserProfile({
+        token: requestToken,
+        payload: patchCheck.payload,
+        signal: controller.signal,
+      });
+
+      if (
+        !shouldApplyAccountResponse({
+          requestSeq,
+          latestSeq: nameSaveSeqRef.current,
+          requestEpoch,
+          currentEpoch: sessionEpochRef.current,
+          requestToken,
+          currentToken: localStorage.getItem('token'),
+          isMounted: isMountedRef.current,
+        })
+      ) {
+        return;
+      }
+
+      setUser(updatedUser);
+      setIsEditingName(false);
+      setFirstNameDraft('');
+      setLastNameDraft('');
+      setNameFieldErrors({});
+      setNameFormError('');
+      setNameSuccessMessage('Your name has been updated.');
+      setTimeout(() => {
+        editNameButtonRef.current?.focus();
+      }, 0);
+    } catch (err) {
+      const classified = classifyAccountApiError(
+        err,
+        'We could not save your name right now. Please try again.'
+      );
+      if (classified.kind === 'canceled') {
+        return;
+      }
+
+      if (
+        !shouldApplyAccountResponse({
+          requestSeq,
+          latestSeq: nameSaveSeqRef.current,
+          requestEpoch,
+          currentEpoch: sessionEpochRef.current,
+          requestToken,
+          currentToken: localStorage.getItem('token'),
+          isMounted: isMountedRef.current,
+        })
+      ) {
+        return;
+      }
+
+      if (classified.kind === 'unauthenticated') {
+        expireActiveSession(classified.message);
+        return;
+      }
+
+      // Preserve unsaved edits and valid session on validation, 403 form error, 429, 5xx, or network error
+      setNameFormError(classified.message);
+    } finally {
+      if (nameAbortControllerRef.current === controller) {
+        nameAbortControllerRef.current = null;
+      }
+      if (
+        requestEpoch === sessionEpochRef.current &&
+        requestSeq === nameSaveSeqRef.current &&
+        isMountedRef.current
+      ) {
+        savingNameRef.current = false;
+        setIsSavingName(false);
+      }
+    }
+  };
+
+  // --- Password Change Handlers ---
+  const handleStartChangePassword = () => {
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordFieldErrors({});
+    setPasswordFormError('');
+    setIsEditingPassword(true);
+    setTimeout(() => {
+      currentPasswordInputRef.current?.focus();
+    }, 0);
+  };
+
+  const handleCancelChangePassword = () => {
+    passwordSaveSeqRef.current += 1;
+    savingPasswordRef.current = false;
+    if (passwordAbortControllerRef.current) {
+      passwordAbortControllerRef.current.abort();
+      passwordAbortControllerRef.current = null;
+    }
+    setIsSavingPassword(false);
+    setIsEditingPassword(false);
+    setCurrentPassword('');
+    setNewPassword('');
+    setConfirmPassword('');
+    setPasswordFieldErrors({});
+    setPasswordFormError('');
+    setTimeout(() => {
+      changePasswordButtonRef.current?.focus();
+    }, 0);
+  };
+
+  const handleSavePassword = async (event) => {
+    event.preventDefault();
+    if (!user || !user.canChangePassword || savingPasswordRef.current) return;
+
+    setPasswordFieldErrors({});
+    setPasswordFormError('');
+
+    const errors = {};
+    if (currentPassword.length === 0) {
+      errors.currentPassword = 'Please enter your current password.';
+    }
+
+    const policyCheck = validateNewPassword(newPassword, { email: user.email });
+    if (!policyCheck.ok) {
+      errors.newPassword = policyCheck.message;
+    } else if (currentPassword.length > 0 && newPassword === currentPassword) {
+      errors.newPassword = 'New password must be different from your current password.';
+    }
+
+    if (confirmPassword.length === 0) {
+      errors.confirmPassword = 'Please confirm your new password.';
+    } else if (confirmPassword !== newPassword) {
+      errors.confirmPassword = 'New password and confirmation do not match.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setPasswordFieldErrors(errors);
+      if (errors.currentPassword) {
+        currentPasswordInputRef.current?.focus();
+      } else if (errors.newPassword) {
+        newPasswordInputRef.current?.focus();
+      } else if (errors.confirmPassword) {
+        confirmPasswordInputRef.current?.focus();
+      }
+      return;
+    }
+
+    const requestToken = localStorage.getItem('token');
+    if (!requestToken) {
+      expireActiveSession('Your session has expired. Please sign in again.');
+      return;
+    }
+
+    if (passwordAbortControllerRef.current) {
+      passwordAbortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    passwordAbortControllerRef.current = controller;
+
+    const requestEpoch = sessionEpochRef.current;
+    const requestSeq = ++passwordSaveSeqRef.current;
+    savingPasswordRef.current = true;
+    setIsSavingPassword(true);
+
+    try {
+      await changeAuthenticatedUserPassword({
+        token: requestToken,
+        currentPassword,
+        newPassword,
+        signal: controller.signal,
+      });
+
+      if (
+        !shouldApplyAccountResponse({
+          requestSeq,
+          latestSeq: passwordSaveSeqRef.current,
+          requestEpoch,
+          currentEpoch: sessionEpochRef.current,
+          requestToken,
+          currentToken: localStorage.getItem('token'),
+          isMounted: isMountedRef.current,
+        })
+      ) {
+        return;
+      }
+
+      // Sign out the matching local session and retain the server basket
+      sessionEpochRef.current += 1;
+      cancelInFlightRequests();
+      resetTransientForms();
+      setUser(null);
+      localStorage.removeItem('token');
+      if (resetSessionCart) {
+        resetSessionCart();
+      }
+      navigate('/signin', {
+        replace: true,
+        state: {
+          notice:
+            'Your password has been updated and all sessions have been signed out. Please sign in with your new password.',
+        },
+      });
+    } catch (err) {
+      const classified = classifyAccountApiError(
+        err,
+        'We could not update your password right now. Please try again.'
+      );
+      if (classified.kind === 'canceled') {
+        return;
+      }
+
+      if (
+        !shouldApplyAccountResponse({
+          requestSeq,
+          latestSeq: passwordSaveSeqRef.current,
+          requestEpoch,
+          currentEpoch: sessionEpochRef.current,
+          requestToken,
+          currentToken: localStorage.getItem('token'),
+          isMounted: isMountedRef.current,
+        })
+      ) {
+        return;
+      }
+
+      if (classified.kind === 'unauthenticated') {
+        expireActiveSession(classified.message);
+        return;
+      }
+
+      // Recoverable form errors (including wrong current password, 403 form error, 429, 5xx, network)
+      // MUST preserve the active session and account view.
+      if (classified.code === 'INVALID_CURRENT_PASSWORD') {
+        setPasswordFieldErrors({ currentPassword: classified.message });
+        currentPasswordInputRef.current?.focus();
+      } else if (classified.code === 'PASSWORD_UNCHANGED') {
+        setPasswordFieldErrors({ newPassword: classified.message });
+        newPasswordInputRef.current?.focus();
+      } else {
+        setPasswordFormError(classified.message);
+      }
+    } finally {
+      if (passwordAbortControllerRef.current === controller) {
+        passwordAbortControllerRef.current = null;
+      }
+      if (
+        requestEpoch === sessionEpochRef.current &&
+        requestSeq === passwordSaveSeqRef.current &&
+        isMountedRef.current
+      ) {
+        savingPasswordRef.current = false;
+        setIsSavingPassword(false);
+      }
+    }
+  };
+
   if (viewState === 'unauthenticated') {
     return null;
   }
 
   const displayName = user ? buildCustomerDisplayName(user) : '';
-  const { firstName, lastName } = user ? extractProfileNames(user) : { firstName: null, lastName: null };
+  const { firstName, lastName } = user
+    ? extractProfileNames(user)
+    : { firstName: null, lastName: null };
   const initials = user ? getCustomerInitials(user) : '';
   const emailPresentation = user ? formatEmailStatusPresentation(user.emailStatus) : null;
   const roleLabel = user ? formatAccountRoleLabel(user.role, user.isApprovedSeller) : '';
   const showSellerHub = canAccessSellerHub(user);
+
+  const namePatchPreview = user
+    ? buildProfileNamePatch({
+        originalUser: user,
+        firstNameInput: firstNameDraft,
+        lastNameInput: lastNameDraft,
+      })
+    : { ok: false, changed: false };
 
   return (
     <div className="min-h-screen bg-[#FFF9EE] text-[#5C5140] font-inter flex flex-col">
@@ -398,91 +836,386 @@ export default function Profile() {
 
             {/* Account Sections */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
-              {/* 1. Personal Information */}
-              <section
-                aria-labelledby="personal-info-heading"
-                className="lg:col-span-7 rounded-2xl border border-[#E8E1D3] bg-white p-5 sm:p-6 shadow-2xs min-w-0"
-              >
-                <div className="border-b border-[#E8E1D3] pb-3.5">
-                  <h2
-                    id="personal-info-heading"
-                    className="font-instrument text-[24px] sm:text-[28px] text-[#3A332B] leading-snug"
-                  >
-                    Personal Information
-                  </h2>
-                  <p className="font-inter text-xs sm:text-sm text-[#5C5140]/85 mt-1">
-                    Verified identity details associated with your account.
-                  </p>
-                </div>
-
-                <dl className="mt-2 divide-y divide-[#E8E1D3]">
-                  <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
-                    <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                      Display Name
-                    </dt>
-                    <dd className="font-inter text-sm font-medium text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
-                      {displayName}
-                    </dd>
-                  </div>
-
-                  {firstName && (
-                    <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
-                      <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                        First Name
-                      </dt>
-                      <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
-                        {firstName}
-                      </dd>
-                    </div>
-                  )}
-
-                  {lastName && (
-                    <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
-                      <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                        Last Name
-                      </dt>
-                      <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
-                        {lastName}
-                      </dd>
-                    </div>
-                  )}
-
-                  <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
-                    <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                      Email Address
-                    </dt>
-                    <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
-                      {user.email}
-                    </dd>
-                  </div>
-
-                  <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4 min-w-0">
-                    <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                      Verification Status
-                    </dt>
-                    <dd className="sm:text-right">
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-inter text-xs font-medium ${
-                          EMAIL_BADGE_CLASSES[emailPresentation?.tone] || EMAIL_BADGE_CLASSES.neutral
-                        }`}
+              <div className="lg:col-span-7 flex flex-col gap-6 min-w-0">
+                {/* 1. Personal Information */}
+                <section
+                  aria-labelledby="personal-info-heading"
+                  className="rounded-2xl border border-[#E8E1D3] bg-white p-5 sm:p-6 shadow-2xs min-w-0"
+                >
+                  <div className="border-b border-[#E8E1D3] pb-3.5 flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <h2
+                        id="personal-info-heading"
+                        className="font-instrument text-[24px] sm:text-[28px] text-[#3A332B] leading-snug"
                       >
-                        {emailPresentation?.label}
-                      </span>
-                    </dd>
+                        Personal Information
+                      </h2>
+                      <p className="font-inter text-xs sm:text-sm text-[#5C5140]/85 mt-1">
+                        Manage your display name. Your email address cannot be edited here.
+                      </p>
+                    </div>
+                    {!isEditingName && (
+                      <button
+                        ref={editNameButtonRef}
+                        type="button"
+                        onClick={handleStartEditName}
+                        className="shrink-0 inline-flex items-center justify-center px-3.5 py-2 rounded-[10px] border border-[#DBD0BC] bg-white text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                      >
+                        Edit
+                      </button>
+                    )}
                   </div>
 
-                  <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
-                    <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
-                      Account Type
-                    </dt>
-                    <dd className="font-inter text-sm text-[#3A332B] sm:text-right">
-                      {roleLabel}
-                    </dd>
-                  </div>
-                </dl>
-              </section>
+                  {nameSuccessMessage && !isEditingName && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="mt-4 rounded-xl border border-[#C6DEC8] bg-[#EEF5EE] px-4 py-2.5 font-inter text-sm text-[#2F5233]"
+                    >
+                      {nameSuccessMessage}
+                    </div>
+                  )}
 
-              {/* 2. Orders & 3. Seller Hub */}
+                  {isEditingName ? (
+                    <form
+                      onSubmit={handleSaveName}
+                      noValidate
+                      aria-busy={isSavingName}
+                      className="mt-4 space-y-4 min-w-0"
+                    >
+                      {nameFormError && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-[#E8BEB7] bg-[#FCECE9] px-4 py-3 font-inter text-sm text-[#9A3424]"
+                        >
+                          {nameFormError}
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+                        <div className="flex flex-col gap-1.5 min-w-0">
+                          <label
+                            htmlFor="profile-first-name"
+                            className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]"
+                          >
+                            First Name
+                          </label>
+                          <input
+                            ref={firstNameInputRef}
+                            id="profile-first-name"
+                            name="firstName"
+                            type="text"
+                            autoComplete="given-name"
+                            disabled={isSavingName}
+                            value={firstNameDraft}
+                            onChange={(e) => {
+                              setFirstNameDraft(e.target.value);
+                              if (nameFieldErrors.firstName) {
+                                setNameFieldErrors((prev) => ({ ...prev, firstName: '' }));
+                              }
+                            }}
+                            aria-invalid={nameFieldErrors.firstName ? 'true' : undefined}
+                            aria-describedby={
+                              nameFieldErrors.firstName ? 'profile-first-name-error' : undefined
+                            }
+                            placeholder="Optional"
+                            className={`h-[46px] w-full px-3.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] placeholder:text-[#5C5140]/50 outline-none focus:border-[#5C5140] focus:ring-2 focus:ring-[#5C5140]/20 disabled:opacity-70 ${
+                              nameFieldErrors.firstName ? 'border-[#9A3424]' : 'border-[#E8E1D3]'
+                            }`}
+                          />
+                          {nameFieldErrors.firstName && (
+                            <p
+                              id="profile-first-name-error"
+                              role="alert"
+                              className="font-inter text-xs text-[#9A3424]"
+                            >
+                              {nameFieldErrors.firstName}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col gap-1.5 min-w-0">
+                          <label
+                            htmlFor="profile-last-name"
+                            className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]"
+                          >
+                            Last Name
+                          </label>
+                          <input
+                            ref={lastNameInputRef}
+                            id="profile-last-name"
+                            name="lastName"
+                            type="text"
+                            autoComplete="family-name"
+                            disabled={isSavingName}
+                            value={lastNameDraft}
+                            onChange={(e) => {
+                              setLastNameDraft(e.target.value);
+                              if (nameFieldErrors.lastName) {
+                                setNameFieldErrors((prev) => ({ ...prev, lastName: '' }));
+                              }
+                            }}
+                            aria-invalid={nameFieldErrors.lastName ? 'true' : undefined}
+                            aria-describedby={
+                              nameFieldErrors.lastName ? 'profile-last-name-error' : undefined
+                            }
+                            placeholder="Optional"
+                            className={`h-[46px] w-full px-3.5 rounded-[10px] bg-white border font-inter text-sm text-[#3A332B] placeholder:text-[#5C5140]/50 outline-none focus:border-[#5C5140] focus:ring-2 focus:ring-[#5C5140]/20 disabled:opacity-70 ${
+                              nameFieldErrors.lastName ? 'border-[#9A3424]' : 'border-[#E8E1D3]'
+                            }`}
+                          />
+                          {nameFieldErrors.lastName && (
+                            <p
+                              id="profile-last-name-error"
+                              role="alert"
+                              className="font-inter text-xs text-[#9A3424]"
+                            >
+                              {nameFieldErrors.lastName}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-[#E8E1D3] bg-[#FAF4E8]/70 px-3.5 py-2.5 min-w-0">
+                        <p className="font-inter text-[11px] font-semibold uppercase tracking-wider text-[#5C5140]/80">
+                          Email Address (Read-only)
+                        </p>
+                        <p className="font-inter text-sm text-[#3A332B] mt-0.5 [overflow-wrap:anywhere]">
+                          {user.email}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="submit"
+                          disabled={isSavingName || (namePatchPreview.ok && !namePatchPreview.changed)}
+                          className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        >
+                          {isSavingName ? 'Saving...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelEditName}
+                          disabled={isSavingName}
+                          className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-white text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <dl className="mt-2 divide-y divide-[#E8E1D3]">
+                      <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
+                        <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                          Display Name
+                        </dt>
+                        <dd className="font-inter text-sm font-medium text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
+                          {displayName}
+                        </dd>
+                      </div>
+
+                      {firstName && (
+                        <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
+                          <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                            First Name
+                          </dt>
+                          <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
+                            {firstName}
+                          </dd>
+                        </div>
+                      )}
+
+                      {lastName && (
+                        <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
+                          <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                            Last Name
+                          </dt>
+                          <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
+                            {lastName}
+                          </dd>
+                        </div>
+                      )}
+
+                      <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
+                        <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                          Email Address
+                        </dt>
+                        <dd className="font-inter text-sm text-[#3A332B] sm:text-right min-w-0 [overflow-wrap:anywhere]">
+                          {user.email}
+                        </dd>
+                      </div>
+
+                      <div className="py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-4 min-w-0">
+                        <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                          Verification Status
+                        </dt>
+                        <dd className="sm:text-right">
+                          <span
+                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full border font-inter text-xs font-medium ${
+                              EMAIL_BADGE_CLASSES[emailPresentation?.tone] ||
+                              EMAIL_BADGE_CLASSES.neutral
+                            }`}
+                          >
+                            {emailPresentation?.label}
+                          </span>
+                        </dd>
+                      </div>
+
+                      <div className="py-3.5 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 min-w-0">
+                        <dt className="font-inter text-xs font-semibold uppercase tracking-wider text-[#5C5140]/80 shrink-0">
+                          Account Type
+                        </dt>
+                        <dd className="font-inter text-sm text-[#3A332B] sm:text-right">
+                          {roleLabel}
+                        </dd>
+                      </div>
+                    </dl>
+                  )}
+                </section>
+
+                {/* 2. Password & Sign-In */}
+                <section
+                  aria-labelledby="password-security-heading"
+                  className="rounded-2xl border border-[#E8E1D3] bg-white p-5 sm:p-6 shadow-2xs min-w-0"
+                >
+                  <div className="border-b border-[#E8E1D3] pb-3.5 flex items-start justify-between gap-4">
+                    <div className="min-w-0">
+                      <h2
+                        id="password-security-heading"
+                        className="font-instrument text-[24px] sm:text-[28px] text-[#3A332B] leading-snug"
+                      >
+                        Password &amp; Sign-In
+                      </h2>
+                      <p className="font-inter text-xs sm:text-sm text-[#5C5140]/85 mt-1">
+                        {user.canChangePassword
+                          ? 'Changing your password signs you out of every Coloured Corners session.'
+                          : 'Manage how you sign in to your Coloured Corners account.'}
+                      </p>
+                    </div>
+                    {user.canChangePassword && !isEditingPassword && (
+                      <button
+                        ref={changePasswordButtonRef}
+                        type="button"
+                        onClick={handleStartChangePassword}
+                        className="shrink-0 inline-flex items-center justify-center px-3.5 py-2 rounded-[10px] border border-[#DBD0BC] bg-white text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                      >
+                        Change Password
+                      </button>
+                    )}
+                  </div>
+
+                  {!user.canChangePassword ? (
+                    <div className="mt-4 rounded-xl border border-[#DBD0BC] bg-[#FAF4E8] px-4 py-3.5">
+                      <p className="font-inter text-sm font-medium text-[#3A332B]">
+                        You sign in with Google
+                      </p>
+                      <p className="font-inter text-xs text-[#5C5140] mt-1 leading-relaxed">
+                        Password changes and password reset links are not enabled for Google-only
+                        accounts. Continue signing in with your linked Google account.
+                      </p>
+                    </div>
+                  ) : isEditingPassword ? (
+                    <form
+                      onSubmit={handleSavePassword}
+                      noValidate
+                      aria-busy={isSavingPassword}
+                      className="mt-4 space-y-4 min-w-0"
+                    >
+                      {passwordFormError && (
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-[#E8BEB7] bg-[#FCECE9] px-4 py-3 font-inter text-sm text-[#9A3424]"
+                        >
+                          {passwordFormError}
+                        </div>
+                      )}
+
+                      <PasswordField
+                        ref={currentPasswordInputRef}
+                        id="current-password"
+                        name="currentPassword"
+                        label="Current Password"
+                        value={currentPassword}
+                        onChange={(e) => {
+                          setCurrentPassword(e.target.value);
+                          if (passwordFieldErrors.currentPassword) {
+                            setPasswordFieldErrors((prev) => ({ ...prev, currentPassword: '' }));
+                          }
+                        }}
+                        autoComplete="current-password"
+                        placeholder="Enter your current password"
+                        required
+                        disabled={isSavingPassword}
+                        error={passwordFieldErrors.currentPassword}
+                      />
+
+                      <PasswordField
+                        ref={newPasswordInputRef}
+                        id="new-password"
+                        name="newPassword"
+                        label="New Password"
+                        value={newPassword}
+                        onChange={(e) => {
+                          setNewPassword(e.target.value);
+                          if (passwordFieldErrors.newPassword) {
+                            setPasswordFieldErrors((prev) => ({ ...prev, newPassword: '' }));
+                          }
+                        }}
+                        autoComplete="new-password"
+                        placeholder="Create a new passphrase"
+                        required
+                        disabled={isSavingPassword}
+                        hint={PASSWORD_POLICY_SUMMARY}
+                        error={passwordFieldErrors.newPassword}
+                      />
+
+                      <PasswordField
+                        ref={confirmPasswordInputRef}
+                        id="confirm-new-password"
+                        name="confirmNewPassword"
+                        label="Confirm New Password"
+                        value={confirmPassword}
+                        onChange={(e) => {
+                          setConfirmPassword(e.target.value);
+                          if (passwordFieldErrors.confirmPassword) {
+                            setPasswordFieldErrors((prev) => ({ ...prev, confirmPassword: '' }));
+                          }
+                        }}
+                        autoComplete="new-password"
+                        placeholder="Re-enter your new password"
+                        required
+                        disabled={isSavingPassword}
+                        error={passwordFieldErrors.confirmPassword}
+                      />
+
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        <button
+                          type="submit"
+                          disabled={isSavingPassword}
+                          className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] font-inter text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        >
+                          {isSavingPassword ? 'Saving...' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCancelChangePassword}
+                          disabled={isSavingPassword}
+                          className="inline-flex items-center justify-center px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] bg-white text-[#3A332B] font-inter text-sm font-medium hover:bg-[#FAF4E8] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140] focus-visible:ring-offset-2 focus-visible:ring-offset-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <p className="mt-4 font-inter text-sm text-[#5C5140] leading-relaxed">
+                      Update your password regularly. After saving a new password, you will be
+                      redirected to sign in again and your saved basket will stay intact.
+                    </p>
+                  )}
+                </section>
+              </div>
+
+              {/* 3. Orders & 4. Seller Hub */}
               <div className="lg:col-span-5 flex flex-col gap-4 min-w-0">
                 <section aria-labelledby="orders-section-heading" className="min-w-0">
                   <Link

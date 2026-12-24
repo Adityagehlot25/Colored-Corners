@@ -38,7 +38,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
         firstName: 'Kavita',
         lastName: 'Nair',
         email: 'smtp_ok@test.local',
-        password: 'Password123!',
+        password: 'CopperLanternStudio!2026',
       },
     });
 
@@ -67,7 +67,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
         firstName: 'Aarav',
         lastName: 'Verma',
         email: 'smtp_fail@test.local',
-        password: 'Password123!',
+        password: 'CopperLanternStudio!2026',
       },
     });
 
@@ -84,7 +84,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
 
     // Unverified user must not be allowed to log in or access seller management
     const loginBlocked = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'smtp_fail@test.local', password: 'Password123!' },
+      body: { email: 'smtp_fail@test.local', password: 'CopperLanternStudio!2026' },
     });
     assert.equal(loginBlocked.status, 403);
 
@@ -117,7 +117,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
     assert.equal(verifyRes.status, 200);
 
     const loginOk = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'smtp_fail@test.local', password: 'Password123!' },
+      body: { email: 'smtp_fail@test.local', password: 'CopperLanternStudio!2026' },
     });
     assert.equal(loginOk.status, 200);
     assert.ok(loginOk.data.token);
@@ -135,7 +135,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
         firstName: 'Meera',
         lastName: 'Iyer',
         email: 'smtp_timeout@test.local',
-        password: 'Password123!',
+        password: 'CopperLanternStudio!2026',
       },
     });
     const elapsedMs = Date.now() - startMs;
@@ -155,7 +155,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
           firstName: 'First',
           lastName: 'Attempt',
           email: 'concurrent_reg@test.local',
-          password: 'OriginalPassword1!',
+          password: 'FirstOriginalPassphrase!26',
         },
       }),
       jsonRequest(srv.baseUrl, 'POST', '/auth/register', {
@@ -163,7 +163,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
           firstName: 'Second',
           lastName: 'Attempt',
           email: 'concurrent_reg@test.local',
-          password: 'OverwritePassword2!',
+          password: 'SecondOverwritePassphrase!26',
         },
       }),
     ]);
@@ -174,8 +174,8 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
     const users = await User.findAll({ where: { email: 'concurrent_reg@test.local' } });
     assert.equal(users.length, 1);
 
-    const winnerBody = r1.status === 201 ? 'OriginalPassword1!' : 'OverwritePassword2!';
-    const loserBody = r1.status === 201 ? 'OverwritePassword2!' : 'OriginalPassword1!';
+    const winnerBody = r1.status === 201 ? 'FirstOriginalPassphrase!26' : 'SecondOverwritePassphrase!26';
+    const loserBody = r1.status === 201 ? 'SecondOverwritePassphrase!26' : 'FirstOriginalPassphrase!26';
     assert.equal(await users[0].isValidPassword(winnerBody), true);
     assert.equal(await users[0].isValidPassword(loserBody), false);
   });
@@ -194,7 +194,7 @@ describe('Registration Responsiveness, SMTP Failure & Verification Recovery Test
           firstName: 'Fail',
           lastName: 'Db',
           email: 'dbfail@test.local',
-          password: 'Password123!',
+          password: 'CopperLanternStudio!2026',
         },
       };
       const mockRes = {

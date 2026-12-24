@@ -50,3 +50,56 @@ exports.createMediaUploadLimiter = ({ windowMs = 15 * 60 * 1000, max } = {}) => 
 };
 
 exports.mediaUploadLimiter = exports.createMediaUploadLimiter();
+
+// 5. Password Change Limiters: Throttle by BOTH authenticated account and client IP
+exports.createChangePasswordLimiters = ({
+  windowMs = 15 * 60 * 1000,
+  accountMax,
+  ipMax,
+} = {}) => {
+  const envAccountMax = Number(process.env.CHANGE_PASSWORD_ACCOUNT_RATE_LIMIT_MAX);
+  const envIpMax = Number(process.env.CHANGE_PASSWORD_IP_RATE_LIMIT_MAX);
+
+  const resolvedAccountMax =
+    accountMax !== undefined
+      ? accountMax
+      : Number.isInteger(envAccountMax) && envAccountMax > 0
+        ? envAccountMax
+        : 10;
+
+  const resolvedIpMax =
+    ipMax !== undefined
+      ? ipMax
+      : Number.isInteger(envIpMax) && envIpMax > 0
+        ? envIpMax
+        : 20;
+
+  const accountLimiter = rateLimit({
+    windowMs,
+    max: resolvedAccountMax,
+    keyGenerator: (req) =>
+      req.user?.id ? `pwd-user:${req.user.id}` : `pwd-ip:${ipKeyGenerator(req.ip)}`,
+    message: {
+      message: 'Too many password change attempts for this account. Please try again after 15 minutes.',
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  const ipLimiter = rateLimit({
+    windowMs,
+    max: resolvedIpMax,
+    keyGenerator: (req) => `pwd-ip:${ipKeyGenerator(req.ip)}`,
+    message: {
+      message: 'Too many password change attempts from this network. Please try again after 15 minutes.',
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  return { accountLimiter, ipLimiter };
+};
+
+const defaultChangePasswordLimiters = exports.createChangePasswordLimiters();
+exports.changePasswordAccountLimiter = defaultChangePasswordLimiters.accountLimiter;
+exports.changePasswordIpLimiter = defaultChangePasswordLimiters.ipLimiter;

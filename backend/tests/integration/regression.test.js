@@ -51,7 +51,7 @@ describe('Existing Functionality Regression Tests', () => {
     const regRes = await jsonRequest(srv.baseUrl, 'POST', '/auth/register', {
       body: {
         email: 'reg_customer@test.local',
-        password: 'Password123!',
+        password: 'RiverStoneTableware!2026',
         firstName: 'Ananya',
         lastName: 'Sharma',
       },
@@ -67,7 +67,7 @@ describe('Existing Functionality Regression Tests', () => {
 
     // Login before verification blocked
     const unverifiedLogin = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'reg_customer@test.local', password: 'Password123!' },
+      body: { email: 'reg_customer@test.local', password: 'RiverStoneTableware!2026' },
     });
     assert.equal(unverifiedLogin.status, 403);
 
@@ -100,7 +100,7 @@ describe('Existing Functionality Regression Tests', () => {
     const loginRes = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
       body: {
         email: 'reg_customer@test.local',
-        password: 'Password123!',
+        password: 'RiverStoneTableware!2026',
         guestId,
       },
     });
@@ -121,12 +121,12 @@ describe('Existing Functionality Regression Tests', () => {
     assert.ok(resetMatch);
 
     const resetRes = await jsonRequest(srv.baseUrl, 'POST', `/auth/reset-password/${resetMatch[1]}`, {
-      body: { newPassword: 'NewPassword456!' },
+      body: { newPassword: 'TerracottaQuiltStudio!2026' },
     });
     assert.equal(resetRes.status, 200);
 
     const loginNewPass = await jsonRequest(srv.baseUrl, 'POST', '/auth/login', {
-      body: { email: 'reg_customer@test.local', password: 'NewPassword456!' },
+      body: { email: 'reg_customer@test.local', password: 'TerracottaQuiltStudio!2026' },
     });
     assert.equal(loginNewPass.status, 200);
 

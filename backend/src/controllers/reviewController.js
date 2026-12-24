@@ -1,6 +1,10 @@
-const jwt = require('jsonwebtoken');
 const { Op } = require('sequelize');
 const { sequelize, Review, Product, User, Order, OrderItem } = require('../models');
+const {
+  extractBearerToken,
+  verifyAuthToken,
+  isSessionVersionValid,
+} = require('../utils/jwt');
 
 /**
  * Helper: Recalculates product average rating (rounded to 1 decimal place)
@@ -67,21 +71,42 @@ async function checkVerifiedPurchase(userId, productId) {
 }
 
 /**
- * Helper: Extracts authenticated user ID from Authorization header if present.
+ * Helper: Extracts authenticated user ID from Authorization header if present and valid.
+ * Never returns personalized identity for expired, revoked, deleted, or suspended users,
+ * or when identity lookup fails (preserves public review reads safely).
  */
-function getOptionalUserId(req) {
+async function getOptionalUserId(req) {
   try {
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-      const token = req.headers.authorization.split(' ')[1];
-      if (token && process.env.JWT_SECRET) {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        return decoded?.id || null;
-      }
+    const bearer = extractBearerToken(req.headers?.authorization);
+    if (!bearer.present || !bearer.validFormat) {
+      return null;
     }
-  } catch {
-    // Non-fatal if token is invalid or expired for public read
+
+    const verification = verifyAuthToken(bearer.token);
+    if (!verification.ok) {
+      return null;
+    }
+
+    const user = await User.findByPk(verification.decoded.id, {
+      attributes: ['id', 'isSuspended', 'sessionVersion'],
+    });
+    if (!user || user.isSuspended) {
+      return null;
+    }
+
+    const versionCheck = isSessionVersionValid(
+      verification.tokenSessionVersion,
+      user.sessionVersion
+    );
+    if (!versionCheck.valid) {
+      return null;
+    }
+
+    return user.id;
+  } catch (error) {
+    console.error('Optional Review Auth Error:', error?.name || 'Error');
+    return null;
   }
-  return null;
 }
 
 /**
@@ -156,7 +181,7 @@ exports.getProductReviews = async (req, res) => {
 
     // 3. Optional user review check if requester is logged in
     let userReview = null;
-    const optionalUserId = getOptionalUserId(req);
+    const optionalUserId = await getOptionalUserId(req);
     if (optionalUserId) {
       userReview = await Review.findOne({
         where: { productId, userId: optionalUserId },
