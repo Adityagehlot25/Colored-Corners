@@ -934,6 +934,100 @@ async function recordFailedPayment({
   });
 }
 
+function normalizeRefundStatusValue(rawStatus) {
+  const lowered = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+  if (lowered === 'pending') return 'created';
+  return lowered;
+}
+
+/**
+ * Safely merges PaymentAttempt.refundRecords and PaymentResolution.refundRecords
+ * without using plain object spread that could silently overwrite conflicting processed
+ * facts or amounts.
+ */
+function combineExistingRefundRecords(attemptRecords = null, resolutionRecords = null) {
+  const maps = [
+    { label: 'attempt', value: attemptRecords },
+    { label: 'resolution', value: resolutionRecords },
+  ];
+
+  for (const m of maps) {
+    if (m.value !== null && m.value !== undefined) {
+      if (typeof m.value !== 'object' || Array.isArray(m.value)) {
+        return {
+          ok: false,
+          message: `Existing ${m.label} refund ledger format is invalid. Previous balance preserved; manual review required.`,
+        };
+      }
+    }
+  }
+
+  const combined = {};
+  const rank = { created: 1, failed: 2, processed: 3 };
+
+  for (const m of maps) {
+    if (!m.value) continue;
+    for (const [key, rawRec] of Object.entries(m.value)) {
+      if (!rawRec || typeof rawRec !== 'object' || Array.isArray(rawRec)) {
+        return {
+          ok: false,
+          message: `Malformed entry "${key}" in ${m.label} refund ledger. Previous balance preserved; manual review required.`,
+        };
+      }
+      const rid = String(rawRec.id || key).trim();
+      if (!rid) continue;
+      const status = normalizeRefundStatusValue(rawRec.status || 'created');
+      const amountPaise = Number.isInteger(rawRec.amountPaise) ? rawRec.amountPaise : null;
+
+      const prev = combined[rid];
+      if (!prev) {
+        combined[rid] = {
+          ...rawRec,
+          id: rid,
+          status: status || 'created',
+          amountPaise,
+        };
+        continue;
+      }
+
+      if (
+        prev.amountPaise !== null &&
+        amountPaise !== null &&
+        prev.amountPaise !== amountPaise
+      ) {
+        return {
+          ok: false,
+          message: `Conflicting recorded amount for refund ${rid} between payment attempt and resolution. Previous balance preserved; manual review required.`,
+        };
+      }
+
+      const prevIsProcessed = prev.status === 'processed';
+      const nextIsProcessed = status === 'processed';
+      if (prevIsProcessed !== nextIsProcessed) {
+        return {
+          ok: false,
+          message: `Conflicting processed status for refund ${rid} between payment attempt and resolution. Previous balance preserved; manual review required.`,
+        };
+      }
+
+      const chosenStatus =
+        (rank[status] || 0) >= (rank[prev.status] || 0) ? status || prev.status : prev.status;
+
+      combined[rid] = {
+        ...prev,
+        ...rawRec,
+        id: rid,
+        status: chosenStatus,
+        amountPaise: prev.amountPaise !== null ? prev.amountPaise : amountPaise,
+        recordedAt: prev.recordedAt || rawRec.recordedAt,
+        updatedAt: rawRec.updatedAt || prev.updatedAt,
+      };
+    }
+  }
+
+  return { ok: true, records: combined };
+}
+
 function summarizeRefundRecords(recordsObj) {
   const base =
     recordsObj && typeof recordsObj === 'object' && !Array.isArray(recordsObj)
@@ -1091,14 +1185,35 @@ async function applyRefundRecordsInTransaction({
       ? paymentEntity.amount_refunded
       : 0;
 
-  const combinedExistingRecords = {
-    ...(attempt?.refundRecords && typeof attempt.refundRecords === 'object' && !Array.isArray(attempt.refundRecords)
-      ? attempt.refundRecords
-      : {}),
-    ...(resolution?.refundRecords && typeof resolution.refundRecords === 'object' && !Array.isArray(resolution.refundRecords)
-      ? resolution.refundRecords
-      : {}),
-  };
+  const combinedExisting = combineExistingRefundRecords(
+    attempt?.refundRecords,
+    resolution?.refundRecords
+  );
+  if (!combinedExisting.ok) {
+    throw new AppError(409, combinedExisting.message);
+  }
+  const combinedExistingRecords = combinedExisting.records;
+
+  // Validate incoming refund entities against existing ledger BEFORE any mutation or save
+  const incomingList = Array.isArray(refundEntities)
+    ? refundEntities
+    : refundEntity
+      ? [refundEntity]
+      : [];
+  for (const entity of incomingList) {
+    if (!entity || !entity.id) continue;
+    const rid = String(entity.id).trim();
+    if (!rid) continue;
+    const prev = combinedExistingRecords[rid];
+    if (prev && Number.isInteger(prev.amountPaise) && Number.isInteger(entity.amount)) {
+      if (prev.amountPaise !== entity.amount) {
+        throw new AppError(
+          409,
+          `Conflicting refund amount for ${rid}: expected ${prev.amountPaise} paise, got ${entity.amount} paise. Previous balance preserved; manual review required.`
+        );
+      }
+    }
+  }
 
   const merged = mergeRefundRecords(combinedExistingRecords, {
     refundEntity,
@@ -1107,6 +1222,14 @@ async function applyRefundRecordsInTransaction({
     isFailed,
     dbNow,
   });
+
+  const expectedCapPaise = Number(resolution?.amountPaise || attempt?.amountPaise || 0);
+  if (expectedCapPaise > 0 && merged.processedSumPaise > expectedCapPaise) {
+    throw new AppError(
+      409,
+      'Merged verified refunds exceed the captured payment amount. Previous balance preserved; manual review required.'
+    );
+  }
 
   const existingVerifiedPaise = Math.max(
     Number(attempt?.amountRefundedPaise || 0),
@@ -1118,6 +1241,13 @@ async function applyRefundRecordsInTransaction({
     merged.processedSumPaise,
     paymentReportedRefundedPaise
   );
+
+  if (expectedCapPaise > 0 && verifiedCumulativePaise > expectedCapPaise) {
+    throw new AppError(
+      409,
+      'Cumulative verified refunds exceed the captured payment amount. Previous balance preserved; manual review required.'
+    );
+  }
 
   const hasVerifiedRefundProgress =
     verifiedCumulativePaise > 0 ||
@@ -1139,7 +1269,11 @@ async function applyRefundRecordsInTransaction({
     } else if (verifiedCumulativePaise > 0) {
       nextAttemptRefundStatus = 'partial';
     } else if (merged.hasPendingCreated) {
-      nextAttemptRefundStatus = prevRefundStatus || 'pending';
+      nextAttemptRefundStatus = 'pending';
+    } else if (merged.hasFailed) {
+      // Last pending refund failed with ₹0 verified credit: clear stale 'pending' marker
+      // without marking the captured payment itself as failed.
+      nextAttemptRefundStatus = prevRefundStatus === 'pending' ? null : prevRefundStatus;
     }
 
     const attemptRecordsChanged =
@@ -1222,19 +1356,27 @@ async function applyRefundRecordsInTransaction({
         nextResolvedAt = targetResolution.resolvedAt || dbNow;
       } else if (verifiedCumulativePaise > 0) {
         nextStatus = MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED;
-      } else if (isFailed) {
-        if (
-          prevStatus !== MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED &&
-          !merged.hasPendingCreated
-        ) {
+      } else if (merged.hasPendingCreated) {
+        if (prevStatus === MANUAL_RESOLUTION_STATUSES.OPEN) {
+          nextStatus = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+        }
+      } else if (merged.hasFailed) {
+        // Derive pending-to-failed strictly from the complete merged record set
+        // (covers BOTH staff batch checks and single webhook events).
+        if (prevStatus === MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL) {
           nextStatus = MANUAL_RESOLUTION_STATUSES.OPEN;
         }
-        nextDetails = sanitizeShortString(
-          `External refund ${refundEntity?.id || ''} failed; manual resolution still required.`,
-          500
-        );
-      } else if (merged.hasPendingCreated && prevStatus === MANUAL_RESOLUTION_STATUSES.OPEN) {
-        nextStatus = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+        if (isFailed && refundEntity?.id) {
+          nextDetails = sanitizeShortString(
+            `External refund ${refundEntity.id} failed; manual resolution still required.`,
+            500
+          );
+        } else if (prevStatus === MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL) {
+          nextDetails = sanitizeShortString(
+            'Pending external refund attempt(s) failed; manual refund resolution is still required.',
+            500
+          );
+        }
       }
     }
 
@@ -1410,6 +1552,7 @@ module.exports = {
   recordFailedPayment,
   recordExternalRefund,
   applyRefundRecordsInTransaction,
+  combineExistingRefundRecords,
   summarizeRefundRecords,
   mergeRefundRecords,
   flagOrderManualResolution,

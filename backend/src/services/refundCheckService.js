@@ -14,6 +14,7 @@ const { getDatabaseNow } = require('./inventoryReservationService');
 const paymentService = require('./paymentService');
 const {
   applyRefundRecordsInTransaction,
+  combineExistingRefundRecords,
   summarizeRefundRecords,
 } = require('./paymentFinalizationService');
 
@@ -156,6 +157,36 @@ function checkLocalVsProviderConflicts({
     localRecords && typeof localRecords === 'object' && !Array.isArray(localRecords)
       ? localRecords
       : {};
+  const providerById = new Map(providerRefunds.map((r) => [r.id, r]));
+
+  // For a COMPLETE staff snapshot, every locally verified processed refund ID MUST appear
+  // with matching amount and processed status — never allow a replaced processed ID even if
+  // totals stay equal or below the capture limit.
+  for (const [localId, localRec] of Object.entries(baseRecords)) {
+    if (!localRec || typeof localRec !== 'object') continue;
+    if (localRec.status !== 'processed') continue;
+
+    const providerRec = providerById.get(localId);
+    if (!providerRec) {
+      return {
+        ok: false,
+        message: `Previously verified processed refund ${localId} is missing from Razorpay's refund list. Previous balance preserved; manual review required.`,
+      };
+    }
+    if (providerRec.status !== 'processed') {
+      return {
+        ok: false,
+        message: `Provider refund status for ${localId} conflicts with previously verified processed status. Previous balance preserved; manual review required.`,
+      };
+    }
+    if (Number.isInteger(localRec.amountPaise) && localRec.amountPaise !== providerRec.amount) {
+      return {
+        ok: false,
+        message: `Provider refund amount for ${localId} disagrees with previously verified processed evidence. Previous balance preserved; manual review required.`,
+      };
+    }
+  }
+
   for (const r of providerRefunds) {
     const prev = baseRecords[r.id];
     if (!prev || typeof prev !== 'object') continue;
@@ -440,11 +471,15 @@ async function checkExternalRefundStatus({ resolutionId }) {
   }
 
   const providerRefunds = validated.refunds;
+  const prelimCombined = combineExistingRefundRecords(
+    prelimAttempt?.refundRecords,
+    prelimResolution.refundRecords
+  );
+  if (!prelimCombined.ok) {
+    throw makeAppError(409, prelimCombined.message);
+  }
   const prelimConflict = checkLocalVsProviderConflicts({
-    localRecords: {
-      ...(prelimAttempt?.refundRecords || {}),
-      ...(prelimResolution.refundRecords || {}),
-    },
+    localRecords: prelimCombined.records,
     localVerifiedPaise: Math.max(
       Number(prelimAttempt?.amountRefundedPaise || 0),
       Number(prelimResolution.refundedAmountPaise || 0)
@@ -498,19 +533,48 @@ async function checkExternalRefundStatus({ resolutionId }) {
     if (!lockedResolution || lockedResolution.rzpPaymentId !== expectedPaymentId) {
       throw makeAppError(409, 'Payment resolution changed concurrently. Retry check.');
     }
+    if (
+      lockedResolution.environment !== PAYMENT_ENVIRONMENTS.TEST ||
+      (lockedOrder.paymentEnvironment && lockedOrder.paymentEnvironment !== PAYMENT_ENVIRONMENTS.TEST)
+    ) {
+      throw makeAppError(409, 'Payment resolution environment changed concurrently. Manual review required.');
+    }
+    if (
+      String(lockedResolution.currency || '').trim().toUpperCase() !== expectedCurrency ||
+      (lockedOrder.currency && String(lockedOrder.currency).trim().toUpperCase() !== expectedCurrency)
+    ) {
+      throw makeAppError(409, 'Currency changed concurrently. Manual review required.');
+    }
+    if (
+      (lockedResolution.rzpOrderId && lockedResolution.rzpOrderId !== expectedOrderId) ||
+      (lockedOrder.rzpOrderId && lockedOrder.rzpOrderId !== expectedOrderId)
+    ) {
+      throw makeAppError(409, 'Order reference changed concurrently. Manual review required.');
+    }
     if (Number(lockedResolution.amountPaise) !== expectedAmountPaise) {
       throw makeAppError(409, 'Payment resolution amount changed concurrently. Manual review required.');
     }
-    if (lockedAttempt && Number(lockedAttempt.amountPaise) !== expectedAmountPaise) {
-      throw makeAppError(409, 'Payment attempt amount disagrees with this resolution. Manual review required.');
+    if (lockedAttempt) {
+      if (
+        lockedAttempt.environment !== PAYMENT_ENVIRONMENTS.TEST ||
+        String(lockedAttempt.currency || '').trim().toUpperCase() !== expectedCurrency ||
+        (lockedAttempt.rzpOrderId && lockedAttempt.rzpOrderId !== expectedOrderId) ||
+        Number(lockedAttempt.amountPaise) !== expectedAmountPaise
+      ) {
+        throw makeAppError(409, 'Payment attempt disagrees with this resolution. Manual review required.');
+      }
     }
 
     // Re-check against concurrent webhook updates inside lock before writing
+    const lockedCombined = combineExistingRefundRecords(
+      lockedAttempt?.refundRecords,
+      lockedResolution.refundRecords
+    );
+    if (!lockedCombined.ok) {
+      throw makeAppError(409, lockedCombined.message);
+    }
     const lockedConflict = checkLocalVsProviderConflicts({
-      localRecords: {
-        ...(lockedAttempt?.refundRecords || {}),
-        ...(lockedResolution.refundRecords || {}),
-      },
+      localRecords: lockedCombined.records,
       localVerifiedPaise: Math.max(
         Number(lockedAttempt?.amountRefundedPaise || 0),
         Number(lockedResolution.refundedAmountPaise || 0)
@@ -569,7 +633,7 @@ async function checkExternalRefundStatus({ resolutionId }) {
     message = `Pending refund evidence found (${formatPaiseShort(finalRecordsSummary.pendingSumPaise)}), with ₹0 verified refunded so far. Check again later after Razorpay marks it processed.`;
   } else if (finalRecordsSummary.hasFailed) {
     outcome = 'FAILED_ONLY';
-    message = `Only failed refund attempt(s) found (${formatPaiseShort(finalRecordsSummary.failedSumPaise)}); ₹0 verified refunded.`;
+    message = `Only failed refund attempt(s) found (${formatPaiseShort(finalRecordsSummary.failedSumPaise)}); ₹0 verified refunded. ${formatPaiseShort(outstandingAmountPaise)} refund is still owed.`;
   } else if (providerRefunds.length === 0) {
     outcome = 'NO_REFUNDS_FOUND';
     message = 'Razorpay returned no refund records for this payment yet. ₹0 verified refunded.';
