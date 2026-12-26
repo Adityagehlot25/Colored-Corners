@@ -202,6 +202,22 @@ export async function fetchManualPaymentResolutions({ token, signal } = {}) {
   return Array.isArray(res.data) ? res.data : [];
 }
 
+export async function checkManualPaymentRefundStatus({
+  token,
+  resolutionId,
+  timeout = 25000,
+} = {}) {
+  const res = await axios.post(
+    `${BACKEND_URL}/orders/seller/resolutions/${encodeURIComponent(resolutionId)}/check-refund`,
+    {},
+    {
+      headers: buildAuthHeaders(token),
+      timeout,
+    }
+  );
+  return res.data;
+}
+
 export async function updateSellerOrderStatus({
   token,
   orderId,

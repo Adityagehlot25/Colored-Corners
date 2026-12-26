@@ -9,6 +9,7 @@ const {
 const { AppError } = require('../utils/appError');
 
 const HEX_64_REGEX = /^[0-9a-f]{64}$/i;
+const RZP_PAYMENT_ID_REGEX = /^pay_[A-Za-z0-9_]{1,120}$/;
 
 function getRawCredentials() {
   const keyId = typeof process.env.RAZORPAY_KEY_ID === 'string'
@@ -97,8 +98,12 @@ function getPublicPaymentConfig() {
   };
 }
 
-async function runWithProviderTimeout(operationFn) {
-  const timeoutMs = getRazorpayApiTimeoutMs();
+async function runWithProviderTimeout(operationFn, { timeoutMs: overrideTimeoutMs } = {}) {
+  const defaultTimeoutMs = getRazorpayApiTimeoutMs();
+  const timeoutMs =
+    Number.isInteger(overrideTimeoutMs) && overrideTimeoutMs > 0
+      ? Math.min(overrideTimeoutMs, defaultTimeoutMs)
+      : defaultTimeoutMs;
   let timeoutId;
   try {
     return await Promise.race([
@@ -205,13 +210,36 @@ async function fetchRzpOrderPayments(rzpOrderId) {
   return Array.isArray(res?.items) ? res.items : Array.isArray(res) ? res : [];
 }
 
-async function fetchRzpPayment(rzpPaymentId) {
+async function fetchRzpPayment(rzpPaymentId, { timeoutMs } = {}) {
   const config = assertRazorpayTestModeConfig();
   if (typeof rzpPaymentId !== 'string' || !rzpPaymentId.trim()) {
     throw new AppError(400, 'rzpPaymentId is required.');
   }
-  return runWithProviderTimeout(() =>
-    razorpayGateway.paymentsFetch(rzpPaymentId.trim(), config)
+  return runWithProviderTimeout(
+    () => razorpayGateway.paymentsFetch(rzpPaymentId.trim(), config),
+    { timeoutMs }
+  );
+}
+
+async function fetchRzpPaymentRefundsPage(
+  rzpPaymentId,
+  { count = 100, skip = 0 } = {},
+  { timeoutMs } = {}
+) {
+  const config = assertRazorpayTestModeConfig();
+  const trimmedId = typeof rzpPaymentId === 'string' ? rzpPaymentId.trim() : '';
+  if (!RZP_PAYMENT_ID_REGEX.test(trimmedId)) {
+    throw new AppError(400, 'Valid Razorpay payment ID is required for refund lookup.');
+  }
+  if (!Number.isInteger(count) || count < 1 || count > 100) {
+    throw new AppError(400, 'Refund page count must be an integer between 1 and 100.');
+  }
+  if (!Number.isInteger(skip) || skip < 0) {
+    throw new AppError(400, 'Refund page skip must be a non-negative integer.');
+  }
+  return runWithProviderTimeout(
+    () => razorpayGateway.paymentsFetchMultipleRefund(trimmedId, { count, skip }, config),
+    { timeoutMs }
   );
 }
 
@@ -270,6 +298,8 @@ module.exports = {
   fetchRzpOrder,
   fetchRzpOrderPayments,
   fetchRzpPayment,
+  fetchRzpPaymentRefundsPage,
   verifyCheckoutSignature,
   verifyWebhookSignature,
+  RZP_PAYMENT_ID_REGEX,
 };

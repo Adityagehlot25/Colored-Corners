@@ -19,9 +19,11 @@ import {
 } from '../utils/cartHelpers';
 import {
   MAX_PENDING_VERIFICATION_POLLS,
+  classifySyncOrderOutcome,
   getActiveOrderActions,
   getCheckoutSurface,
   getHoldCountdownLabel,
+  isOrderVerificationUnresolved,
   mergeActiveOrderUpdate,
   shouldPollPendingVerification,
 } from '../utils/checkoutState';
@@ -134,6 +136,7 @@ function CheckoutSessionView({ onSessionExpired }) {
   const [activeOrderError, setActiveOrderError] = useState('');
   const [snapshotState, setSnapshotState] = useState('idle'); // 'idle' | 'loading' | 'ready' | 'unavailable'
   const [statusNotice, setStatusNotice] = useState(null);
+  const [unresolvedVerificationOrderIds, setUnresolvedVerificationOrderIds] = useState([]);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Address book & selection state (scoped strictly to this session mount)
@@ -169,6 +172,7 @@ function CheckoutSessionView({ onSessionExpired }) {
   const inFlightAddressSaveRef = useRef(false);
   const inFlightActiveLookupRef = useRef(false);
   const inFlightSyncRef = useRef(false);
+  const inFlightVerifyRef = useRef(false);
   const hasUserInteractedRef = useRef(false);
   const isMountedRef = useRef(true);
   const idempotencyStateRef = useRef({ signature: null, key: null });
@@ -176,6 +180,7 @@ function CheckoutSessionView({ onSessionExpired }) {
   const activeOrderRef = useRef(null);
   const activeOrderStatusRef = useRef('checking');
   const activeOrderVersionRef = useRef(0);
+  const unresolvedVerificationRef = useRef(new Set());
   const pollCountsRef = useRef({});
 
   const addressLoadAbortRef = useRef(null);
@@ -204,6 +209,22 @@ function CheckoutSessionView({ onSessionExpired }) {
     setActiveOrderStatus(nextStatus);
   }, []);
 
+  const markVerificationUnresolved = useCallback((orderId) => {
+    if (!orderId) return;
+    if (!unresolvedVerificationRef.current.has(orderId)) {
+      unresolvedVerificationRef.current.add(orderId);
+      setUnresolvedVerificationOrderIds(Array.from(unresolvedVerificationRef.current));
+    }
+  }, []);
+
+  const clearVerificationUnresolved = useCallback((orderId) => {
+    if (!orderId) return;
+    if (unresolvedVerificationRef.current.has(orderId)) {
+      unresolvedVerificationRef.current.delete(orderId);
+      setUnresolvedVerificationOrderIds(Array.from(unresolvedVerificationRef.current));
+    }
+  }, []);
+
   const abortRef = (refObj) => {
     if (refObj.current) {
       refObj.current.abort();
@@ -213,12 +234,15 @@ function CheckoutSessionView({ onSessionExpired }) {
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unresolvedSet = unresolvedVerificationRef.current;
     return () => {
       isMountedRef.current = false;
       inFlightSubmitRef.current = false;
       inFlightAddressSaveRef.current = false;
       inFlightActiveLookupRef.current = false;
       inFlightSyncRef.current = false;
+      inFlightVerifyRef.current = false;
+      unresolvedSet.clear();
       abortRef(addressLoadAbortRef);
       abortRef(addressSaveAbortRef);
       abortRef(activeOrderAbortRef);
@@ -531,21 +555,16 @@ function CheckoutSessionView({ onSessionExpired }) {
           return null;
         }
         const orderData = res.data;
+        if (!orderData || orderData.orderId !== orderId) {
+          return null;
+        }
         activeOrderVersionRef.current += 1;
         abortRef(activeOrderAbortRef);
 
-        if (orderData.paymentState === 'FINALIZED' || orderData.status === 'PAID') {
-          abortRef(snapshotAbortRef);
-          await fetchCart();
-          if (navigateOnFinal && isMountedRef.current && isAuthContextCurrent(authContext)) {
-            navigate(`/order-success?orderId=${encodeURIComponent(orderData.orderId)}`, {
-              state: { orderId: orderData.orderId },
-            });
-          }
-          return orderData;
-        }
+        const outcome = classifySyncOrderOutcome(orderData);
 
-        if (orderData.paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
+        if (outcome === 'manual_resolution') {
+          clearVerificationUnresolved(orderData.orderId);
           abortRef(snapshotAbortRef);
           navigate(
             `/order-failed?orderId=${encodeURIComponent(orderData.orderId)}&reason=manual_resolution`,
@@ -561,7 +580,52 @@ function CheckoutSessionView({ onSessionExpired }) {
           return orderData;
         }
 
-        if (orderData.paymentState === 'EXPIRED') {
+        if (outcome === 'externally_resolved') {
+          clearVerificationUnresolved(orderData.orderId);
+          abortRef(snapshotAbortRef);
+          navigate(
+            `/order-failed?orderId=${encodeURIComponent(orderData.orderId)}&reason=externally_resolved`,
+            {
+              state: {
+                orderId: orderData.orderId,
+                reason:
+                  orderData.manualResolution?.userMessage ||
+                  'An external refund or resolution has been verified for this payment.',
+              },
+            }
+          );
+          return orderData;
+        }
+
+        if (outcome === 'confirmed') {
+          clearVerificationUnresolved(orderData.orderId);
+          abortRef(snapshotAbortRef);
+          await fetchCart();
+          if (navigateOnFinal && isMountedRef.current && isAuthContextCurrent(authContext)) {
+            navigate(`/order-success?orderId=${encodeURIComponent(orderData.orderId)}`, {
+              state: { orderId: orderData.orderId },
+            });
+          }
+          return orderData;
+        }
+
+        if (outcome === 'cancelled') {
+          clearVerificationUnresolved(orderData.orderId);
+          abortRef(snapshotAbortRef);
+          navigate(
+            `/order-failed?orderId=${encodeURIComponent(orderData.orderId)}&reason=cancelled`,
+            {
+              state: {
+                orderId: orderData.orderId,
+                reason: 'This checkout order was cancelled before completion.',
+              },
+            }
+          );
+          return orderData;
+        }
+
+        if (outcome === 'expired') {
+          clearVerificationUnresolved(orderData.orderId);
           abortRef(snapshotAbortRef);
           commitActiveOrder(null);
           commitActiveOrderStatus('none');
@@ -607,10 +671,12 @@ function CheckoutSessionView({ onSessionExpired }) {
           setSnapshotState((prev) => (prev === 'loading' ? 'loading' : 'unavailable'));
         }
 
-        if (
-          orderData.paymentState === 'AUTHORIZED' ||
-          orderData.paymentState === 'CAPTURED_PENDING_FINALIZATION'
-        ) {
+        const stillUnresolved =
+          outcome === 'pending_verification' ||
+          isOrderVerificationUnresolved(orderData.orderId, unresolvedVerificationRef.current);
+
+        if (stillUnresolved) {
+          markVerificationUnresolved(orderData.orderId);
           setStatusNotice((prev) =>
             prev?.kind === 'pending_verification' && prev?.orderId === orderData.orderId
               ? prev
@@ -618,7 +684,7 @@ function CheckoutSessionView({ onSessionExpired }) {
                   kind: 'pending_verification',
                   title: 'Payment verification pending',
                   message:
-                    'Payment authorization/capture is awaiting final confirmation. Refresh status shortly before starting another checkout.',
+                    'Payment verification is still awaiting final confirmation. Refresh status shortly before starting another checkout.',
                   orderId: orderData.orderId,
                 }
           );
@@ -644,11 +710,13 @@ function CheckoutSessionView({ onSessionExpired }) {
     },
     [
       addressLoadState,
+      clearVerificationUnresolved,
       commitActiveOrder,
       commitActiveOrderStatus,
       confirmedOneTimeAddress,
       fetchCart,
       handleCheckoutUnauthorized,
+      markVerificationUnresolved,
       navigate,
       savedAddresses,
     ]
@@ -659,17 +727,26 @@ function CheckoutSessionView({ onSessionExpired }) {
   const pendingPollOrderId =
     statusNotice?.kind === 'pending_verification' && statusNotice?.orderId
       ? statusNotice.orderId
-      : null;
+      : unresolvedVerificationOrderIds.length > 0 &&
+          activeOrder?.orderId &&
+          isOrderVerificationUnresolved(activeOrder.orderId, unresolvedVerificationOrderIds)
+        ? activeOrder.orderId
+        : null;
 
   useEffect(() => {
     if (!pendingPollOrderId) {
       return undefined;
     }
     const existingCount = pollCountsRef.current[pendingPollOrderId] || 0;
+    const isUnresolved = isOrderVerificationUnresolved(
+      pendingPollOrderId,
+      unresolvedVerificationRef.current
+    );
     if (
       !shouldPollPendingVerification({
         orderId: pendingPollOrderId,
-        noticeKind: 'pending_verification',
+        noticeKind: statusNotice?.kind,
+        isVerificationUnresolved: isUnresolved,
         pollCount: existingCount,
         maxPolls: MAX_PENDING_VERIFICATION_POLLS,
       })
@@ -684,17 +761,20 @@ function CheckoutSessionView({ onSessionExpired }) {
         if (pollTimerRef.current === timer) pollTimerRef.current = null;
         return;
       }
-      if (inFlightSyncRef.current) {
+      if (inFlightSyncRef.current || inFlightVerifyRef.current) {
         return;
       }
       pollCountsRef.current[pendingPollOrderId] = currentCount + 1;
       const updated = await syncOrderStatus(pendingPollOrderId);
+      const outcome = updated ? classifySyncOrderOutcome(updated) : null;
       if (
         pollCountsRef.current[pendingPollOrderId] >= MAX_PENDING_VERIFICATION_POLLS ||
         !updated ||
-        updated.paymentState === 'FINALIZED' ||
-        updated.paymentState === 'MANUAL_RESOLUTION_REQUIRED' ||
-        updated.paymentState === 'EXPIRED'
+        outcome === 'confirmed' ||
+        outcome === 'manual_resolution' ||
+        outcome === 'externally_resolved' ||
+        outcome === 'expired' ||
+        outcome === 'cancelled'
       ) {
         clearInterval(timer);
         if (pollTimerRef.current === timer) pollTimerRef.current = null;
@@ -708,7 +788,7 @@ function CheckoutSessionView({ onSessionExpired }) {
         pollTimerRef.current = null;
       }
     };
-  }, [pendingPollOrderId, syncOrderStatus]);
+  }, [pendingPollOrderId, statusNotice?.kind, syncOrderStatus]);
 
   const quoteSummary = useMemo(
     () => buildCheckoutQuoteFromCart(cart, FIXED_SHIPPING_PAISE),
@@ -1155,6 +1235,9 @@ function CheckoutSessionView({ onSessionExpired }) {
           ? orderResponseData.amount
           : priceToPaise(orderResponseData.amount);
 
+      let callbackSubmittedForModal = false;
+      const targetOrderId = orderResponseData.orderId;
+
       const razorpayOptions = {
         key: publicKey,
         amount: amountPaise,
@@ -1168,11 +1251,15 @@ function CheckoutSessionView({ onSessionExpired }) {
             return;
           }
 
+          callbackSubmittedForModal = true;
+          inFlightVerifyRef.current = true;
+          markVerificationUnresolved(targetOrderId);
+
           setStatusNotice({
             kind: 'pending_verification',
             title: 'Verifying payment...',
             message: 'Confirming captured payment status with the server.',
-            orderId: orderResponseData.orderId,
+            orderId: targetOrderId,
           });
 
           try {
@@ -1182,7 +1269,7 @@ function CheckoutSessionView({ onSessionExpired }) {
                 rzpOrderId: paymentResponse.razorpay_order_id,
                 rzpPaymentId: paymentResponse.razorpay_payment_id,
                 rzpSig: paymentResponse.razorpay_signature,
-                orderId: orderResponseData.orderId,
+                orderId: targetOrderId,
               },
               { headers: { Authorization: `Bearer ${authContext.token}` } }
             );
@@ -1191,43 +1278,123 @@ function CheckoutSessionView({ onSessionExpired }) {
               return;
             }
 
-            if (verifyRes.status === 200 && verifyRes.data?.finalized) {
-              await fetchCart();
-              if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
-              navigate(`/order-success?orderId=${encodeURIComponent(orderResponseData.orderId)}`, {
-                state: { orderId: orderResponseData.orderId },
-              });
-              return;
-            }
-
-            if (verifyRes.status === 202 || verifyRes.data?.verificationPending) {
-              setStatusNotice({
-                kind: 'pending_verification',
-                title: 'Payment verification pending',
-                message:
-                  verifyRes.data?.message ||
-                  'Your payment was authorized and is awaiting capture confirmation.',
-                orderId: orderResponseData.orderId,
-              });
+            const verifyData = verifyRes.data || {};
+            if (verifyData.orderId && verifyData.orderId !== targetOrderId) {
+              // Mismatched response must never resolve or clear uncertainty for this order
+              inFlightVerifyRef.current = false;
               setIsProcessingPayment(false);
               inFlightSubmitRef.current = false;
               return;
             }
+
+            const verifyOutcome = classifySyncOrderOutcome(verifyData);
+
+            if (verifyOutcome === 'manual_resolution') {
+              clearVerificationUnresolved(targetOrderId);
+              inFlightVerifyRef.current = false;
+              navigate(
+                `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=manual_resolution`,
+                {
+                  state: {
+                    orderId: targetOrderId,
+                    reason:
+                      verifyData.manualResolution?.userMessage ||
+                      verifyData.message ||
+                      'Payment received; order requires assistance. Contact customer support for resolution.',
+                  },
+                }
+              );
+              return;
+            }
+
+            if (verifyOutcome === 'externally_resolved') {
+              clearVerificationUnresolved(targetOrderId);
+              inFlightVerifyRef.current = false;
+              navigate(
+                `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=externally_resolved`,
+                {
+                  state: {
+                    orderId: targetOrderId,
+                    reason:
+                      verifyData.manualResolution?.userMessage ||
+                      verifyData.message ||
+                      'An external refund or resolution has been verified for this payment.',
+                  },
+                }
+              );
+              return;
+            }
+
+            if (verifyRes.status === 200 && verifyData.finalized && verifyOutcome === 'confirmed') {
+              clearVerificationUnresolved(targetOrderId);
+              inFlightVerifyRef.current = false;
+              await fetchCart();
+              if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
+              navigate(`/order-success?orderId=${encodeURIComponent(targetOrderId)}`, {
+                state: { orderId: targetOrderId },
+              });
+              return;
+            }
+
+            if (verifyRes.status === 202 || verifyData.verificationPending || verifyOutcome === 'pending_verification') {
+              const authoritativeUpdate = {
+                ...verifyData,
+                orderId: targetOrderId,
+              };
+              activeOrderVersionRef.current += 1;
+              abortRef(activeOrderAbortRef);
+              const merged = commitActiveOrder((prev) =>
+                mergeActiveOrderUpdate(prev, authoritativeUpdate)
+              );
+              commitActiveOrderStatus('active');
+              if (merged?.shippingAddress) {
+                setSnapshotState('ready');
+              }
+              markVerificationUnresolved(targetOrderId);
+              setStatusNotice({
+                kind: 'pending_verification',
+                title: 'Payment verification pending',
+                message:
+                  verifyData.message ||
+                  'Your payment was submitted and is awaiting confirmation. Use Refresh Status below.',
+                orderId: targetOrderId,
+              });
+              inFlightVerifyRef.current = false;
+              setIsProcessingPayment(false);
+              inFlightSubmitRef.current = false;
+              return;
+            }
+
+            // Unexpected non-finalized 2xx response: keep unresolved verification active
+            inFlightVerifyRef.current = false;
+            setStatusNotice({
+              kind: 'pending_verification',
+              title: 'Payment verification pending',
+              message:
+                verifyData.message ||
+                'Payment confirmation could not be finalized yet. Use Refresh Status below.',
+              orderId: targetOrderId,
+            });
+            setIsProcessingPayment(false);
+            inFlightSubmitRef.current = false;
           } catch (verificationError) {
             if (!isMountedRef.current) return;
+            inFlightVerifyRef.current = false;
             const authOutcome = handleCheckoutUnauthorized(verificationError, authContext);
             if (authOutcome.expired || authOutcome.stale) return;
             if (!isAuthContextCurrent(authContext)) return;
 
             const status = verificationError?.response?.status;
             const data = verificationError?.response?.data || {};
+            const orderMatches = !data.orderId || data.orderId === targetOrderId;
 
-            if (status === 409 && data.manualResolutionRequired) {
+            if (orderMatches && status === 409 && data.manualResolutionRequired) {
+              clearVerificationUnresolved(targetOrderId);
               navigate(
-                `/order-failed?orderId=${encodeURIComponent(orderResponseData.orderId)}&reason=manual_resolution`,
+                `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=manual_resolution`,
                 {
                   state: {
-                    orderId: orderResponseData.orderId,
+                    orderId: targetOrderId,
                     reason:
                       data.message ||
                       'Payment received; order requires assistance. Contact customer support for resolution.',
@@ -1237,12 +1404,13 @@ function CheckoutSessionView({ onSessionExpired }) {
               return;
             }
 
-            if (status === 402 || data.failed) {
+            if (orderMatches && (status === 402 || data.failed)) {
+              clearVerificationUnresolved(targetOrderId);
               navigate(
-                `/order-failed?orderId=${encodeURIComponent(orderResponseData.orderId)}&reason=payment_failed`,
+                `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=payment_failed`,
                 {
                   state: {
-                    orderId: orderResponseData.orderId,
+                    orderId: targetOrderId,
                     reason: data.message || 'Payment attempt failed.',
                   },
                 }
@@ -1250,12 +1418,13 @@ function CheckoutSessionView({ onSessionExpired }) {
               return;
             }
 
-            if (status === 400 && /signature/i.test(data.message || '')) {
+            if (orderMatches && status === 400 && /signature/i.test(data.message || '')) {
+              clearVerificationUnresolved(targetOrderId);
               navigate(
-                `/order-failed?orderId=${encodeURIComponent(orderResponseData.orderId)}&reason=invalid_signature`,
+                `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=invalid_signature`,
                 {
                   state: {
-                    orderId: orderResponseData.orderId,
+                    orderId: targetOrderId,
                     reason: 'Payment signature verification failed.',
                   },
                 }
@@ -1263,23 +1432,42 @@ function CheckoutSessionView({ onSessionExpired }) {
               return;
             }
 
+            if (orderMatches && data.orderId) {
+              activeOrderVersionRef.current += 1;
+              abortRef(activeOrderAbortRef);
+              const merged = commitActiveOrder((prev) => mergeActiveOrderUpdate(prev, data));
+              commitActiveOrderStatus('active');
+              if (merged?.shippingAddress) {
+                setSnapshotState('ready');
+              }
+            }
+
+            markVerificationUnresolved(targetOrderId);
             setStatusNotice({
               kind: 'pending_verification',
               title: 'Payment verification pending',
               message:
                 data.message ||
                 'Unable to reach verification server immediately. Checking persisted order status...',
-              orderId: orderResponseData.orderId,
+              orderId: targetOrderId,
             });
             setIsProcessingPayment(false);
             inFlightSubmitRef.current = false;
-            await syncOrderStatus(orderResponseData.orderId);
+            await syncOrderStatus(targetOrderId);
           }
         },
 
         modal: {
           ondismiss: () => {
             if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
+              return;
+            }
+            // A late dismiss event after payment submission must NEVER clear verification uncertainty
+            if (
+              callbackSubmittedForModal ||
+              inFlightVerifyRef.current ||
+              isOrderVerificationUnresolved(targetOrderId, unresolvedVerificationRef.current)
+            ) {
               return;
             }
             setIsProcessingPayment(false);
@@ -1289,7 +1477,7 @@ function CheckoutSessionView({ onSessionExpired }) {
               title: 'Payment window closed',
               message:
                 'You closed the Razorpay window before completing payment. Your checkout reservation remains held until expiry — you can resume payment below.',
-              orderId: orderResponseData.orderId,
+              orderId: targetOrderId,
             });
             void loadActiveCheckout();
           },
@@ -1302,14 +1490,22 @@ function CheckoutSessionView({ onSessionExpired }) {
         if (!isMountedRef.current || !isAuthContextCurrent(authContext)) {
           return;
         }
+        // Ignore a late payment.failed event if a payment callback was already submitted
+        if (
+          callbackSubmittedForModal ||
+          inFlightVerifyRef.current ||
+          isOrderVerificationUnresolved(targetOrderId, unresolvedVerificationRef.current)
+        ) {
+          return;
+        }
         setIsProcessingPayment(false);
         inFlightSubmitRef.current = false;
         const failureReason = failedResponse?.error?.description || 'Payment attempt failed.';
         navigate(
-          `/order-failed?orderId=${encodeURIComponent(orderResponseData.orderId)}&reason=payment_failed`,
+          `/order-failed?orderId=${encodeURIComponent(targetOrderId)}&reason=payment_failed`,
           {
             state: {
-              orderId: orderResponseData.orderId,
+              orderId: targetOrderId,
               reason: failureReason,
             },
           }
@@ -1318,7 +1514,17 @@ function CheckoutSessionView({ onSessionExpired }) {
 
       razorpayInstance.open();
     },
-    [fetchCart, handleCheckoutUnauthorized, loadActiveCheckout, navigate, syncOrderStatus]
+    [
+      clearVerificationUnresolved,
+      commitActiveOrder,
+      commitActiveOrderStatus,
+      fetchCart,
+      handleCheckoutUnauthorized,
+      loadActiveCheckout,
+      markVerificationUnresolved,
+      navigate,
+      syncOrderStatus,
+    ]
   );
 
   const handlePaymentSubmission = async () => {
@@ -1326,7 +1532,11 @@ function CheckoutSessionView({ onSessionExpired }) {
       return;
     }
 
-    if (activeOrderStatusRef.current !== 'none' || activeOrderRef.current) {
+    if (
+      activeOrderStatusRef.current !== 'none' ||
+      activeOrderRef.current ||
+      unresolvedVerificationRef.current.size > 0
+    ) {
       toast.error('Please resume or refresh your active pending checkout.');
       return;
     }
@@ -1529,7 +1739,13 @@ function CheckoutSessionView({ onSessionExpired }) {
 
   const handleRecoverActiveOrder = async () => {
     const targetOrder = activeOrderRef.current || activeOrder;
-    if (!targetOrder?.orderId || inFlightSubmitRef.current) return;
+    if (!targetOrder?.orderId || inFlightSubmitRef.current || inFlightSyncRef.current) return;
+    const actions = getActiveOrderActions(targetOrder, {
+      unresolvedVerificationOrderIds: unresolvedVerificationRef.current,
+    });
+    if (!actions.canRecoverOrder) {
+      return;
+    }
     const authContext = captureAuthRequestContext();
     if (!authContext.token) return;
 
@@ -1543,9 +1759,48 @@ function CheckoutSessionView({ onSessionExpired }) {
       );
       if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
       const data = res.data;
+      if (!data || (data.orderId && data.orderId !== targetOrder.orderId)) {
+        setIsProcessingPayment(false);
+        inFlightSubmitRef.current = false;
+        return;
+      }
       activeOrderVersionRef.current += 1;
       abortRef(activeOrderAbortRef);
-      if (data.alreadyFinalized || data.paymentState === 'FINALIZED') {
+      const recoverOutcome = classifySyncOrderOutcome(data);
+      if (recoverOutcome === 'manual_resolution') {
+        clearVerificationUnresolved(targetOrder.orderId);
+        abortRef(snapshotAbortRef);
+        navigate(
+          `/order-failed?orderId=${encodeURIComponent(targetOrder.orderId)}&reason=manual_resolution`,
+          {
+            state: {
+              orderId: targetOrder.orderId,
+              reason:
+                data.manualResolution?.userMessage ||
+                'Payment received; order requires assistance. Contact customer support for resolution.',
+            },
+          }
+        );
+        return;
+      }
+      if (recoverOutcome === 'externally_resolved') {
+        clearVerificationUnresolved(targetOrder.orderId);
+        abortRef(snapshotAbortRef);
+        navigate(
+          `/order-failed?orderId=${encodeURIComponent(targetOrder.orderId)}&reason=externally_resolved`,
+          {
+            state: {
+              orderId: targetOrder.orderId,
+              reason:
+                data.manualResolution?.userMessage ||
+                'An external refund or resolution has been verified for this payment.',
+            },
+          }
+        );
+        return;
+      }
+      if (data.alreadyFinalized || recoverOutcome === 'confirmed') {
+        clearVerificationUnresolved(targetOrder.orderId);
         abortRef(snapshotAbortRef);
         await fetchCart();
         if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
@@ -1564,8 +1819,13 @@ function CheckoutSessionView({ onSessionExpired }) {
       } else {
         setSnapshotState('unavailable');
       }
-      setStatusNotice(null);
-      if (data.rzpOrderId && data.paymentState === 'AWAITING_PAYMENT') {
+      const mergedActions = getActiveOrderActions(merged || data, {
+        unresolvedVerificationOrderIds: unresolvedVerificationRef.current,
+      });
+      if (!mergedActions.isPendingVerification) {
+        setStatusNotice(null);
+      }
+      if (mergedActions.canResumePayment) {
         openRazorpayCheckout(merged || data, authContext);
       } else {
         setIsProcessingPayment(false);
@@ -1579,7 +1839,10 @@ function CheckoutSessionView({ onSessionExpired }) {
       const errData = err?.response?.data || {};
       const msg = errData?.message || 'Unable to recover checkout right now.';
       toast.error(msg);
-      if (errData?.providerOrderUnconfirmed) {
+      if (
+        errData?.providerOrderUnconfirmed &&
+        !isOrderVerificationUnresolved(targetOrder.orderId, unresolvedVerificationRef.current)
+      ) {
         setStatusNotice({
           kind: 'uncertain_provider',
           title: 'Gateway order not yet confirmed',
@@ -1595,7 +1858,13 @@ function CheckoutSessionView({ onSessionExpired }) {
 
   const handleResumeActivePayment = () => {
     const targetOrder = activeOrderRef.current || activeOrder;
-    if (!targetOrder || !targetOrder.rzpOrderId || isProcessingPayment || inFlightSubmitRef.current) {
+    if (!targetOrder || isProcessingPayment || inFlightSubmitRef.current || inFlightSyncRef.current) {
+      return;
+    }
+    const actions = getActiveOrderActions(targetOrder, {
+      unresolvedVerificationOrderIds: unresolvedVerificationRef.current,
+    });
+    if (!actions.canResumePayment) {
       return;
     }
     const authContext = captureAuthRequestContext();
@@ -1675,11 +1944,14 @@ function CheckoutSessionView({ onSessionExpired }) {
   }
 
   if (checkoutSurface === 'active_order' && activeOrder) {
-    const actions = getActiveOrderActions(activeOrder);
+    const actions = getActiveOrderActions(activeOrder, {
+      unresolvedVerificationOrderIds,
+    });
     const countdownLabel = getHoldCountdownLabel({
       countdown: activeCountdown,
       paymentState: activeOrder.paymentState,
       isSyncing: isSyncingStatus,
+      isPendingVerification: actions.isPendingVerification,
     });
     const activeTotalPaise = Number.isInteger(activeOrder.amountPaise)
       ? activeOrder.amountPaise

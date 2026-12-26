@@ -24,7 +24,15 @@ const {
   getDatabaseNow,
   evaluateOrderReservationCompleteness,
 } = require('../services/inventoryReservationService');
+const { summarizeRefundRecords } = require('../services/paymentFinalizationService');
+const { checkExternalRefundStatus } = require('../services/refundCheckService');
 const { computeDerivedParentMetrics, deriveProductLifecycleStatus } = require('../utils/productMetrics');
+
+const PRIVATE_NO_STORE_HEADERS = Object.freeze({
+  'Cache-Control': 'no-store, no-cache, must-revalidate, private',
+  Pragma: 'no-cache',
+  Expires: '0',
+});
 
 const CONTROL_CHAR_REGEX = /[\x00-\x1F\x7F]/;
 const CARRIER_REGEX = /^[A-Za-z0-9 .,_&/()-]+$/;
@@ -91,12 +99,20 @@ function formatResolutionSummary(res) {
     plain.refundRecords && typeof plain.refundRecords === 'object' && !Array.isArray(plain.refundRecords)
       ? plain.refundRecords
       : {};
+  const refundSummary = summarizeRefundRecords(recordsObj);
   const refundRecords = Object.values(recordsObj).map((r) => ({
     id: r.id,
     amountPaise: r.amountPaise ?? null,
     status: r.status || 'created',
     recordedAt: r.recordedAt || null,
   }));
+
+  // Verified credit requires positive confirmed refundedAmountPaise — never an ID alone.
+  const hasVerifiedRefund = refundedAmountPaise > 0;
+  const hasAmbiguousLegacyRefund =
+    !hasVerifiedRefund &&
+    Boolean(plain.externalRefundId) &&
+    refundSummary.processedCount === 0;
 
   return {
     id: plain.id,
@@ -105,7 +121,14 @@ function formatResolutionSummary(res) {
     rzpPaymentId: plain.rzpPaymentId,
     requiredAmountPaise,
     refundedAmountPaise,
-    hasVerifiedRefund: refundedAmountPaise > 0 || Boolean(plain.externalRefundId),
+    hasVerifiedRefund,
+    hasAmbiguousLegacyRefund,
+    pendingRefundPaise: refundSummary.pendingSumPaise,
+    failedRefundPaise: refundSummary.failedSumPaise,
+    pendingRefundCount: refundSummary.pendingCount,
+    failedRefundCount: refundSummary.failedCount,
+    hasPendingRefund: refundSummary.hasPendingCreated,
+    hasFailedRefund: refundSummary.hasFailed,
     outstandingAmountPaise,
     currency: plain.currency || 'INR',
     environment: plain.environment || null,
@@ -120,13 +143,26 @@ function formatResolutionSummary(res) {
   };
 }
 
-function pickPrimaryResolution(resolutions = []) {
+function isDuplicateSecondaryResolution(resolution, primaryRzpPaymentId) {
+  if (!resolution) return false;
+  if (resolution.reason !== MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT) {
+    return false;
+  }
+  return Boolean(primaryRzpPaymentId && resolution.rzpPaymentId !== primaryRzpPaymentId);
+}
+
+function pickPrimaryResolution(resolutions = [], primaryRzpPaymentId = null) {
   if (!Array.isArray(resolutions) || resolutions.length === 0) return null;
   const unresolvedStatuses = new Set(['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED']);
   const sorted = [...resolutions].sort((a, b) => {
     const aUnres = unresolvedStatuses.has(a?.status) ? 0 : 1;
     const bUnres = unresolvedStatuses.has(b?.status) ? 0 : 1;
     if (aUnres !== bUnres) return aUnres - bUnres;
+
+    const aDup = isDuplicateSecondaryResolution(a, primaryRzpPaymentId) ? 1 : 0;
+    const bDup = isDuplicateSecondaryResolution(b, primaryRzpPaymentId) ? 1 : 0;
+    if (aDup !== bDup) return aDup - bDup;
+
     const tA = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
     const tB = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
     return tB - tA;
@@ -325,7 +361,7 @@ function formatStaffOrderDto(order) {
 function formatCustomerOrderDto(order) {
   const plain = typeof order.get === 'function' ? order.get({ plain: true }) : order;
   const resolutions = Array.isArray(plain.paymentResolutions) ? plain.paymentResolutions : [];
-  const primaryRes = pickPrimaryResolution(resolutions);
+  const primaryRes = pickPrimaryResolution(resolutions, plain.rzpPaymentId || null);
 
   let manualResolution = null;
   if (
@@ -340,10 +376,16 @@ function formatCustomerOrderDto(order) {
         MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL,
         MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
       ].includes(primaryRes?.status);
-    const extRefundVerified =
+    const isDuplicateSecondary = isDuplicateSecondaryResolution(
+      primaryRes,
+      plain.rzpPaymentId || null
+    );
+    const isDuplicateOnlyOnFinalized =
+      isDuplicateSecondary &&
       !hasUnresolved &&
-      (primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
-        plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
+      plain.paymentState === PAYMENT_STATES.FINALIZED;
+
+    const refundSummary = summarizeRefundRecords(primaryRes?.refundRecords);
     const requiredPaise = primaryRes
       ? Number(primaryRes.amountPaise || 0)
       : priceStringToPaise(plain.amount);
@@ -351,6 +393,19 @@ function formatCustomerOrderDto(order) {
       primaryRes?.refundedAmountPaise !== null && primaryRes?.refundedAmountPaise !== undefined
         ? Number(primaryRes.refundedAmountPaise)
         : 0;
+    const hasVerifiedRefundAmount = refundedPaise > 0;
+    const hasAmbiguousLegacyRefund =
+      !hasVerifiedRefundAmount &&
+      Boolean(primaryRes?.externalRefundId) &&
+      refundSummary.processedCount === 0;
+
+    const extRefundVerified =
+      !hasUnresolved &&
+      !isDuplicateOnlyOnFinalized &&
+      (hasVerifiedRefundAmount || primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED) &&
+      (primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
+        plain.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
+
     manualResolution = {
       required: plain.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
       status:
@@ -362,8 +417,22 @@ function formatCustomerOrderDto(order) {
       requiredAmountPaise: requiredPaise,
       refundedAmountPaise: refundedPaise,
       outstandingAmountPaise: Math.max(0, requiredPaise - refundedPaise),
+      pendingRefundPaise: refundSummary.pendingSumPaise,
+      failedRefundPaise: refundSummary.failedSumPaise,
+      hasPendingRefund: refundSummary.hasPendingCreated,
+      hasFailedRefund: refundSummary.hasFailed,
+      hasAmbiguousLegacyRefund,
+      isDuplicatePayment: isDuplicateSecondary,
+      primaryOrderAffected: !isDuplicateSecondary,
+      duplicateRefundVerified:
+        isDuplicateSecondary &&
+        primaryRes?.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
+        hasVerifiedRefundAmount,
       externalRefundVerified: extRefundVerified,
-      partiallyRefunded: primaryRes?.status === MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED,
+      partiallyRefunded:
+        !isDuplicateOnlyOnFinalized &&
+        primaryRes?.status === MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED &&
+        hasVerifiedRefundAmount,
       resolvedAt: primaryRes?.resolvedAt || null,
     };
   }
@@ -502,6 +571,7 @@ exports.getSellerOrders = async (req, res) => {
  * or resolved via verified external Razorpay refunds.
  */
 exports.getManualPaymentResolutions = async (req, res) => {
+  res.set(PRIVATE_NO_STORE_HEADERS);
   try {
     const resolutions = await PaymentResolution.findAll({
       include: [
@@ -566,6 +636,63 @@ exports.getManualPaymentResolutions = async (req, res) => {
   } catch (error) {
     console.error('Fetch Manual Payment Resolutions Error:', error);
     return res.status(500).json({ msg: 'Failed to load payment resolutions.' });
+  }
+};
+
+/**
+ * STAFF: Trigger a read-only Razorpay GET check for an existing PaymentResolution
+ * to reconcile owner-issued external refunds atomically and idempotently.
+ * Rejects any client-controlled financial fields.
+ */
+exports.checkManualRefundStatus = async (req, res) => {
+  res.set(PRIVATE_NO_STORE_HEADERS);
+
+  const { id } = req.params;
+  if (!isValidUuid(id)) {
+    return res.status(400).json({ message: 'Invalid payment resolution ID format.' });
+  }
+
+  if (req.body !== undefined && req.body !== null) {
+    if (typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({ message: 'Request body must be an empty JSON object.' });
+    }
+    if (Object.keys(req.body).length > 0) {
+      return res.status(400).json({
+        message: 'Client-supplied fields are not permitted for refund status verification.',
+      });
+    }
+  }
+
+  try {
+    const result = await checkExternalRefundStatus({ resolutionId: id });
+    const summary = formatResolutionSummary(result.resolution);
+    const orderPlain = result.order ? result.order.get({ plain: true }) : null;
+    const attemptPlain = result.attempt ? result.attempt.get({ plain: true }) : null;
+
+    return res.status(200).json({
+      resolution: {
+        ...summary,
+        orderReference: orderPlain?.id ? orderPlain.id.split('-')[0].toUpperCase() : null,
+        orderStatus: orderPlain?.status || null,
+        paymentState: orderPlain?.paymentState || null,
+        paymentEnvironment: orderPlain?.paymentEnvironment || summary.environment,
+        capturedAmountPaise: attemptPlain?.amountPaise ?? summary.requiredAmountPaise,
+        paymentMethod: attemptPlain?.method || null,
+        attemptStatus: attemptPlain?.status || null,
+      },
+      checkResult: result.checkResult,
+    });
+  } catch (error) {
+    if (error && error.isAppError) {
+      return res.status(error.status).json({
+        message: error.message,
+        ...(error.extra && typeof error.extra === 'object' ? error.extra : {}),
+      });
+    }
+    console.error('Check Manual Refund Status Error:', error?.name || 'Error');
+    return res.status(500).json({
+      message: 'Failed to check external refund status. Previous verified balance is preserved.',
+    });
   }
 };
 

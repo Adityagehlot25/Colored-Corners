@@ -533,12 +533,31 @@ export function classifyCustomerOrderHistoryPresentation(order) {
   if (paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
     const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
     const outstandingPaise = Number(manualResolution?.outstandingAmountPaise || 0);
-    const partialNotice =
-      manualResolution?.partiallyRefunded && refundedPaise > 0
-        ? `Partial external refund of ${formatPaiseToInr(refundedPaise)} verified. Remaining balance (${formatPaiseToInr(outstandingPaise)}) is pending manual resolution.`
-        : status === 'CANCELLED'
-          ? 'Order cancelled prior to dispatch. Captured payment is awaiting manual external refund (refund not yet completed).'
-          : 'Payment received; this order requires manual assistance. Please contact customer support for resolution.';
+    const pendingPaise = Number(manualResolution?.pendingRefundPaise || 0);
+    const failedPaise = Number(manualResolution?.failedRefundPaise || 0);
+    const hasPendingOnly = refundedPaise === 0 && Boolean(manualResolution?.hasPendingRefund);
+    const hasFailedOnly =
+      refundedPaise === 0 && !manualResolution?.hasPendingRefund && Boolean(manualResolution?.hasFailedRefund);
+
+    let partialNotice;
+    if (manualResolution?.partiallyRefunded && refundedPaise > 0) {
+      partialNotice = `Partial external refund of ${formatPaiseToInr(refundedPaise)} verified. Remaining balance (${formatPaiseToInr(outstandingPaise)}) is pending manual resolution.${
+        pendingPaise > 0 ? ` ${formatPaiseToInr(pendingPaise)} is pending gateway confirmation.` : ''
+      }`;
+    } else if (hasPendingOnly) {
+      partialNotice = `External refund (${pendingPaise > 0 ? formatPaiseToInr(pendingPaise) : 'amount pending'}) is pending confirmation and has not been verified as completed yet.`;
+    } else if (hasFailedOnly) {
+      partialNotice = `A previous external refund attempt${failedPaise > 0 ? ` (${formatPaiseToInr(failedPaise)})` : ''} failed; manual refund resolution is still required.`;
+    } else if (manualResolution?.hasAmbiguousLegacyRefund) {
+      partialNotice =
+        'Refund reference recorded historically without a verified refunded amount. Please contact customer support for current status.';
+    } else if (status === 'CANCELLED') {
+      partialNotice =
+        'Order cancelled prior to dispatch. Captured payment is awaiting manual external refund (refund not yet completed).';
+    } else {
+      partialNotice =
+        'Payment received; this order requires manual assistance. Please contact customer support for resolution.';
+    }
 
     if (isDispatched) {
       return {
@@ -555,6 +574,17 @@ export function classifyCustomerOrderHistoryPresentation(order) {
     if (manualResolution?.partiallyRefunded && refundedPaise > 0) {
       return {
         badgeLabel: 'Partial Refund Recorded',
+        badgeTone: 'warning',
+        showProgression: false,
+        activeStepIndex: -1,
+        steps: CUSTOMER_FULFILLMENT_STEPS,
+        isTestMode,
+        summaryNotice: partialNotice,
+      };
+    }
+    if (hasPendingOnly) {
+      return {
+        badgeLabel: 'Refund Pending Confirmation',
         badgeTone: 'warning',
         showProgression: false,
         activeStepIndex: -1,
@@ -587,7 +617,11 @@ export function classifyCustomerOrderHistoryPresentation(order) {
 
   if (paymentState === 'EXTERNALLY_RESOLVED') {
     const refundedPaise = Number(manualResolution?.refundedAmountPaise || 0);
-    const resolvedNotice = `External refund verified${refundedPaise > 0 ? ` (${formatPaiseToInr(refundedPaise)})` : ''}.`;
+    const resolvedNotice = refundedPaise > 0
+      ? `External refund verified (${formatPaiseToInr(refundedPaise)}). Bank credit timing depends on your bank.`
+      : manualResolution?.hasAmbiguousLegacyRefund
+        ? 'Refund resolution recorded historically without a verified refunded amount.'
+        : 'External refund resolution recorded.';
     if (isDispatched) {
       return {
         badgeLabel: status === 'SHIPPED' ? 'Shipped — Refund Verified' : 'Delivered — Refund Verified',
@@ -672,6 +706,12 @@ export function classifyCustomerOrderHistoryPresentation(order) {
     activeStepIndex: matched.index,
     steps: CUSTOMER_FULFILLMENT_STEPS,
     isTestMode,
-    summaryNotice: null,
+    summaryNotice:
+      paymentState === 'FINALIZED' &&
+      manualResolution?.isDuplicatePayment &&
+      manualResolution?.primaryOrderAffected === false &&
+      manualResolution?.duplicateRefundVerified
+        ? 'An additional duplicate payment was refunded externally. Your order itself is unaffected.'
+        : null,
   };
 }

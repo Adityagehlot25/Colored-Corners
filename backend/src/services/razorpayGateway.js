@@ -123,6 +123,36 @@ async function paymentsFetch(rzpPaymentId, { keyId, keySecret }) {
   }
 }
 
+/**
+ * Read-only GET /payments/:payment_id/refunds via official Razorpay SDK.
+ * Never exposes or invokes refund creation, capture, edit, or transfer endpoints.
+ */
+async function paymentsFetchMultipleRefund(
+  rzpPaymentId,
+  { count = 100, skip = 0 } = {},
+  { keyId, keySecret }
+) {
+  if (typeof rzpPaymentId !== 'string' || !rzpPaymentId.trim()) {
+    throw new ProviderGatewayError('rzpPaymentId is required.', {
+      statusCode: 400,
+      code: 'BAD_REQUEST_ERROR',
+      isUncertain: false,
+      isDefinitiveClientError: true,
+    });
+  }
+  const safeCount = Number.isInteger(count) && count >= 1 && count <= 100 ? count : 100;
+  const safeSkip = Number.isInteger(skip) && skip >= 0 ? skip : 0;
+  try {
+    const client = createRazorpayClient({ keyId, keySecret });
+    return await client.payments.fetchMultipleRefund(rzpPaymentId.trim(), {
+      count: safeCount,
+      skip: safeSkip,
+    });
+  } catch (err) {
+    throw normalizeRazorpaySdkError(err);
+  }
+}
+
 module.exports = {
   ProviderGatewayError,
   normalizeRazorpaySdkError,
@@ -131,4 +161,5 @@ module.exports = {
   ordersFetch,
   ordersFetchPayments,
   paymentsFetch,
+  paymentsFetchMultipleRefund,
 };

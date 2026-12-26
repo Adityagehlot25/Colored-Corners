@@ -165,7 +165,11 @@ export default function OrderFailed() {
     ? classification.title
     : boundReason === 'manual_resolution'
       ? 'Payment received; order requires assistance'
-      : 'Payment could not be completed';
+      : boundReason === 'externally_resolved'
+        ? 'Payment externally resolved'
+        : boundReason === 'cancelled'
+          ? 'Order cancelled'
+          : 'Payment could not be completed';
 
   const description = classification
     ? classification.description
@@ -173,7 +177,11 @@ export default function OrderFailed() {
       ? 'Payment signature could not be verified. Please contact customer support if money was debited.'
       : boundReason === 'manual_resolution'
         ? 'Payment received; order requires assistance. Contact customer support for resolution.'
-        : 'Something went wrong while processing your payment. You can review your basket and try again.';
+        : boundReason === 'externally_resolved'
+          ? 'An external refund or resolution has been verified for this payment.'
+          : boundReason === 'cancelled'
+            ? 'This checkout order was cancelled before completion.'
+            : 'Something went wrong while processing your payment. You can review your basket and try again.';
 
   const handleReviewCart = () => {
     if (openCart) {

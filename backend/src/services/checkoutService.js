@@ -119,13 +119,22 @@ function formatCheckoutLinesComparison(cartLines, expectedQuote) {
   return true;
 }
 
-function pickPrimaryResolution(resolutions = []) {
+function isDuplicateSecondaryResolution(resolution, primaryRzpPaymentId) {
+  if (!resolution) return false;
+  if (resolution.reason !== 'DUPLICATE_CAPTURED_PAYMENT') return false;
+  return Boolean(primaryRzpPaymentId && resolution.rzpPaymentId !== primaryRzpPaymentId);
+}
+
+function pickPrimaryResolution(resolutions = [], primaryRzpPaymentId = null) {
   if (!Array.isArray(resolutions) || resolutions.length === 0) return null;
   const unresolvedStatuses = new Set(['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED']);
   const sorted = [...resolutions].sort((a, b) => {
     const aUnres = unresolvedStatuses.has(a?.status) ? 0 : 1;
     const bUnres = unresolvedStatuses.has(b?.status) ? 0 : 1;
     if (aUnres !== bUnres) return aUnres - bUnres;
+    const aDup = isDuplicateSecondaryResolution(a, primaryRzpPaymentId) ? 1 : 0;
+    const bDup = isDuplicateSecondaryResolution(b, primaryRzpPaymentId) ? 1 : 0;
+    if (aDup !== bDup) return aDup - bDup;
     const tA = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
     const tB = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
     return tB - tA;
@@ -141,7 +150,7 @@ function formatOrderStatusDto(order, { includeItems = true } = {}) {
   const resolutions = Array.isArray(order.paymentResolutions)
     ? order.paymentResolutions
     : [];
-  const primaryResolution = pickPrimaryResolution(resolutions);
+  const primaryResolution = pickPrimaryResolution(resolutions, order.rzpPaymentId || null);
 
   let manualResolution = null;
   if (
@@ -152,31 +161,53 @@ function formatOrderStatusDto(order, { includeItems = true } = {}) {
     const hasUnresolved =
       order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED ||
       ['OPEN', 'REFUND_INITIATED_EXTERNAL', 'PARTIALLY_REFUNDED'].includes(primaryResolution?.status);
-    const extRefunded =
+    const isDuplicateSecondary = isDuplicateSecondaryResolution(
+      primaryResolution,
+      order.rzpPaymentId || null
+    );
+    const isDuplicateOnlyOnFinalized =
+      isDuplicateSecondary &&
       !hasUnresolved &&
-      (primaryResolution?.status === 'EXTERNALLY_REFUNDED' ||
-        order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
-    const isPartiallyRefunded = primaryResolution?.status === 'PARTIALLY_REFUNDED';
+      order.paymentState === PAYMENT_STATES.FINALIZED;
+
     const requiredAmountPaise = primaryResolution?.amountPaise ?? priceStringToPaise(order.amount);
     const refundedAmountPaise = primaryResolution?.refundedAmountPaise ?? 0;
     const outstandingAmountPaise = Math.max(0, requiredAmountPaise - refundedAmountPaise);
+    const extRefunded =
+      !hasUnresolved &&
+      !isDuplicateOnlyOnFinalized &&
+      (refundedAmountPaise > 0 || primaryResolution?.status === 'EXTERNALLY_REFUNDED') &&
+      (primaryResolution?.status === 'EXTERNALLY_REFUNDED' ||
+        order.paymentState === PAYMENT_STATES.EXTERNALLY_RESOLVED);
+    const isPartiallyRefunded =
+      !isDuplicateOnlyOnFinalized &&
+      primaryResolution?.status === 'PARTIALLY_REFUNDED' &&
+      refundedAmountPaise > 0;
     manualResolution = {
       required: order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED,
       status: primaryResolution?.status || (extRefunded ? 'EXTERNALLY_REFUNDED' : 'OPEN'),
       reasonCode: primaryResolution?.reason || null,
       externalRefundVerified: extRefunded,
       partiallyRefunded: isPartiallyRefunded,
+      isDuplicatePayment: isDuplicateSecondary,
+      primaryOrderAffected: !isDuplicateSecondary,
+      duplicateRefundVerified:
+        isDuplicateSecondary &&
+        primaryResolution?.status === 'EXTERNALLY_REFUNDED' &&
+        refundedAmountPaise > 0,
       requiredAmountPaise,
       refundedAmountPaise,
       outstandingAmountPaise,
       externalRefundId: extRefunded || isPartiallyRefunded ? primaryResolution?.externalRefundId || null : null,
-      userMessage: extRefunded
-        ? 'An external refund has been verified for this payment.'
-        : isPartiallyRefunded
-          ? 'A partial external refund has been recorded; the remaining balance still requires manual assistance.'
-          : order.status === 'CANCELLED'
-            ? 'Order cancelled; captured payment requires manual external refund.'
-            : 'Payment received; order requires manual assistance. Please contact customer support for resolution.',
+      userMessage: isDuplicateOnlyOnFinalized
+        ? 'An additional duplicate payment was refunded externally. Your order itself is unaffected.'
+        : extRefunded
+          ? 'An external refund has been verified for this payment.'
+          : isPartiallyRefunded
+            ? 'A partial external refund has been recorded; the remaining balance still requires manual assistance.'
+            : order.status === 'CANCELLED'
+              ? 'Order cancelled; captured payment requires manual external refund.'
+              : 'Payment received; order requires manual assistance. Please contact customer support for resolution.',
     };
   }
 

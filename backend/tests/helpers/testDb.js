@@ -33,11 +33,14 @@ const razorpayMockState = {
   orders: new Map(),
   payments: new Map(),
   orderPayments: new Map(),
+  paymentRefunds: new Map(),
   createOrderCalls: [],
   fetchPaymentsCalls: [],
+  fetchPaymentRefundsCalls: [],
   overrides: {},
   orderCounter: 1,
   paymentCounter: 1,
+  refundCounter: 1,
 };
 
 function setRazorpayOverrides(overrides = {}) {
@@ -48,11 +51,37 @@ function resetRazorpayMock() {
   razorpayMockState.orders.clear();
   razorpayMockState.payments.clear();
   razorpayMockState.orderPayments.clear();
+  razorpayMockState.paymentRefunds.clear();
   razorpayMockState.createOrderCalls = [];
   razorpayMockState.fetchPaymentsCalls = [];
+  razorpayMockState.fetchPaymentRefundsCalls = [];
   razorpayMockState.overrides = {};
   razorpayMockState.orderCounter = 1;
   razorpayMockState.paymentCounter = 1;
+  razorpayMockState.refundCounter = 1;
+}
+
+function seedMockRzpRefund({
+  rzpPaymentId,
+  rzpRefundId,
+  amountPaise,
+  currency = 'INR',
+  status = 'processed',
+}) {
+  const id = rzpRefundId || `rfnd_test_${razorpayMockState.refundCounter++}`;
+  const refundObj = {
+    id,
+    entity: 'refund',
+    amount: amountPaise,
+    currency,
+    payment_id: rzpPaymentId,
+    status,
+    created_at: Math.floor(Date.now() / 1000),
+  };
+  const existing = razorpayMockState.paymentRefunds.get(rzpPaymentId) || [];
+  const next = [...existing.filter((r) => r.id !== id), refundObj];
+  razorpayMockState.paymentRefunds.set(rzpPaymentId, next);
+  return refundObj;
 }
 
 function seedMockRzpPayment({
@@ -236,6 +265,26 @@ require.cache[gatewayPath] = {
           });
         }
         return found;
+      } catch (err) {
+        throw realGateway.normalizeRazorpaySdkError(err);
+      }
+    },
+    paymentsFetchMultipleRefund: async (rzpPaymentId, params = {}, creds) => {
+      try {
+        const count = Number.isInteger(params.count) ? params.count : 100;
+        const skip = Number.isInteger(params.skip) ? params.skip : 0;
+        razorpayMockState.fetchPaymentRefundsCalls.push({ rzpPaymentId, count, skip, creds });
+        if (razorpayMockState.overrides.paymentsFetchMultipleRefund) {
+          return await razorpayMockState.overrides.paymentsFetchMultipleRefund(
+            rzpPaymentId,
+            { count, skip },
+            creds,
+            razorpayMockState
+          );
+        }
+        const all = razorpayMockState.paymentRefunds.get(rzpPaymentId) || [];
+        const items = all.slice(skip, skip + count);
+        return { entity: 'collection', count: items.length, items };
       } catch (err) {
         throw realGateway.normalizeRazorpaySdkError(err);
       }
@@ -522,6 +571,7 @@ module.exports = {
   setSendEmailHandler,
   razorpayMockState,
   seedMockRzpPayment,
+  seedMockRzpRefund,
   setRazorpayOverrides,
   resetRazorpayMock,
   storageMockState,

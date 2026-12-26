@@ -934,37 +934,112 @@ async function recordFailedPayment({
   });
 }
 
+function summarizeRefundRecords(recordsObj) {
+  const base =
+    recordsObj && typeof recordsObj === 'object' && !Array.isArray(recordsObj)
+      ? recordsObj
+      : {};
+
+  let processedSumPaise = 0;
+  let pendingSumPaise = 0;
+  let failedSumPaise = 0;
+  let processedCount = 0;
+  let pendingCount = 0;
+  let failedCount = 0;
+  let latestProcessedRefundId = null;
+
+  for (const rec of Object.values(base)) {
+    if (!rec || typeof rec !== 'object') continue;
+    const status = String(rec.status || 'created').toLowerCase();
+    const hasPositiveAmount = Number.isInteger(rec.amountPaise) && rec.amountPaise > 0;
+
+    if (status === 'processed') {
+      processedCount += 1;
+      if (hasPositiveAmount) {
+        processedSumPaise += rec.amountPaise;
+        latestProcessedRefundId = rec.id || latestProcessedRefundId;
+      }
+    } else if (status === 'failed') {
+      failedCount += 1;
+      if (hasPositiveAmount) {
+        failedSumPaise += rec.amountPaise;
+      }
+    } else {
+      // 'created' or 'pending'
+      pendingCount += 1;
+      if (hasPositiveAmount) {
+        pendingSumPaise += rec.amountPaise;
+      }
+    }
+  }
+
+  return {
+    processedSumPaise,
+    pendingSumPaise,
+    failedSumPaise,
+    processedCount,
+    pendingCount,
+    failedCount,
+    hasPendingCreated: pendingCount > 0,
+    hasFailed: failedCount > 0,
+    latestProcessedRefundId,
+  };
+}
+
 function mergeRefundRecords(
   existingRecords,
-  { refundEntity = null, isProcessed = false, isFailed = false, dbNow }
+  {
+    refundEntity = null,
+    refundEntities = null,
+    isProcessed = false,
+    isFailed = false,
+    dbNow = new Date(),
+  }
 ) {
   const base =
     existingRecords && typeof existingRecords === 'object' && !Array.isArray(existingRecords)
       ? { ...existingRecords }
       : {};
 
-  if (refundEntity && refundEntity.id) {
-    const rid = String(refundEntity.id).trim();
-    if (rid) {
-      const prev = base[rid] && typeof base[rid] === 'object' ? base[rid] : null;
-      const parsedAmount =
-        Number.isInteger(refundEntity.amount) && refundEntity.amount >= 0
-          ? refundEntity.amount
-          : Number.isInteger(prev?.amountPaise)
-            ? prev.amountPaise
-            : null;
+  const incomingList = Array.isArray(refundEntities)
+    ? refundEntities
+    : refundEntity
+      ? [refundEntity]
+      : [];
 
-      let nextStatus = prev?.status || 'created';
-      if (isProcessed || refundEntity.status === 'processed') {
-        nextStatus = 'processed';
-      } else if (isFailed || refundEntity.status === 'failed') {
-        if (prev?.status !== 'processed') {
-          nextStatus = 'failed';
-        }
-      } else if (prev?.status !== 'processed' && prev?.status !== 'failed') {
-        nextStatus = 'created';
+  let changed = false;
+
+  for (const entity of incomingList) {
+    if (!entity || !entity.id) continue;
+    const rid = String(entity.id).trim();
+    if (!rid) continue;
+
+    const prev = base[rid] && typeof base[rid] === 'object' ? base[rid] : null;
+    const parsedAmount =
+      Number.isInteger(entity.amount) && entity.amount >= 0
+        ? entity.amount
+        : Number.isInteger(prev?.amountPaise)
+          ? prev.amountPaise
+          : null;
+
+    const rawStatus = typeof entity.status === 'string' ? entity.status.trim().toLowerCase() : '';
+    let nextStatus = prev?.status || 'created';
+    if (nextStatus === 'pending') {
+      nextStatus = 'created';
+    }
+
+    if (isProcessed || rawStatus === 'processed') {
+      nextStatus = 'processed';
+    } else if (isFailed || rawStatus === 'failed') {
+      if (prev?.status !== 'processed') {
+        nextStatus = 'failed';
       }
+    } else if (prev?.status !== 'processed' && prev?.status !== 'failed') {
+      nextStatus = 'created';
+    }
 
+    if (!prev || prev.status !== nextStatus || prev.amountPaise !== parsedAmount) {
+      changed = true;
       base[rid] = {
         id: rid,
         amountPaise: parsedAmount,
@@ -975,23 +1050,254 @@ function mergeRefundRecords(
     }
   }
 
-  let processedSumPaise = 0;
-  let hasPendingCreated = false;
-  let latestProcessedRefundId = null;
-  for (const rec of Object.values(base)) {
-    if (rec && rec.status === 'processed' && Number.isInteger(rec.amountPaise) && rec.amountPaise > 0) {
-      processedSumPaise += rec.amountPaise;
-      latestProcessedRefundId = rec.id;
-    } else if (rec && rec.status === 'created') {
-      hasPendingCreated = true;
+  const summary = summarizeRefundRecords(base);
+
+  return {
+    records: base,
+    changed,
+    ...summary,
+  };
+}
+
+/**
+ * Shared atomic refund accounting helper used by BOTH webhook/callback handling
+ * and staff-triggered read-only Razorpay refund checks.
+ * Caller MUST hold locks strictly in Order -> PaymentAttempt -> PaymentResolution order.
+ */
+async function applyRefundRecordsInTransaction({
+  order,
+  attempt = null,
+  resolution = null,
+  normalizedPaymentId,
+  refundEntity = null,
+  refundEntities = null,
+  paymentEntity = null,
+  isProcessed = false,
+  isFailed = false,
+  trustPaymentReportedRefundedAmount = true,
+  allowCreateResolution = true,
+  source = 'WEBHOOK',
+  dbNow,
+  transaction,
+}) {
+  const isPrimaryPayment =
+    !order.rzpPaymentId || order.rzpPaymentId === normalizedPaymentId;
+
+  const paymentReportedRefundedPaise =
+    trustPaymentReportedRefundedAmount &&
+    (isProcessed || paymentEntity?.status === 'refunded') &&
+    Number.isInteger(paymentEntity?.amount_refunded) &&
+    paymentEntity.amount_refunded >= 0
+      ? paymentEntity.amount_refunded
+      : 0;
+
+  const combinedExistingRecords = {
+    ...(attempt?.refundRecords && typeof attempt.refundRecords === 'object' && !Array.isArray(attempt.refundRecords)
+      ? attempt.refundRecords
+      : {}),
+    ...(resolution?.refundRecords && typeof resolution.refundRecords === 'object' && !Array.isArray(resolution.refundRecords)
+      ? resolution.refundRecords
+      : {}),
+  };
+
+  const merged = mergeRefundRecords(combinedExistingRecords, {
+    refundEntity,
+    refundEntities,
+    isProcessed,
+    isFailed,
+    dbNow,
+  });
+
+  const existingVerifiedPaise = Math.max(
+    Number(attempt?.amountRefundedPaise || 0),
+    Number(resolution?.refundedAmountPaise || 0)
+  );
+
+  const verifiedCumulativePaise = Math.max(
+    existingVerifiedPaise,
+    merged.processedSumPaise,
+    paymentReportedRefundedPaise
+  );
+
+  const hasVerifiedRefundProgress =
+    verifiedCumulativePaise > 0 ||
+    isProcessed ||
+    (trustPaymentReportedRefundedAmount && paymentEntity?.status === 'refunded');
+
+  let didMutate = false;
+
+  if (attempt) {
+    const prevRefunded = Number(attempt.amountRefundedPaise || 0);
+    const prevStatus = attempt.status;
+    const prevRefundStatus = attempt.refundStatus;
+
+    let nextAttemptStatus = prevStatus;
+    let nextAttemptRefundStatus = prevRefundStatus;
+    if (attempt.amountPaise > 0 && verifiedCumulativePaise >= attempt.amountPaise) {
+      nextAttemptStatus = PAYMENT_ATTEMPT_STATUSES.REFUNDED;
+      nextAttemptRefundStatus = 'full';
+    } else if (verifiedCumulativePaise > 0) {
+      nextAttemptRefundStatus = 'partial';
+    } else if (merged.hasPendingCreated) {
+      nextAttemptRefundStatus = prevRefundStatus || 'pending';
+    }
+
+    const attemptRecordsChanged =
+      JSON.stringify(attempt.refundRecords || {}) !== JSON.stringify(merged.records);
+    if (
+      attemptRecordsChanged ||
+      verifiedCumulativePaise !== prevRefunded ||
+      nextAttemptStatus !== prevStatus ||
+      nextAttemptRefundStatus !== prevRefundStatus
+    ) {
+      attempt.refundRecords = merged.records;
+      attempt.amountRefundedPaise = verifiedCumulativePaise;
+      attempt.status = nextAttemptStatus;
+      attempt.refundStatus = nextAttemptRefundStatus;
+      await attempt.save({ transaction });
+      didMutate = true;
+    }
+  }
+
+  let targetResolution = resolution;
+  if (!targetResolution && allowCreateResolution && hasVerifiedRefundProgress) {
+    const targetAmountPaise = Math.max(
+      1,
+      Number(attempt?.amountPaise) ||
+        Number(paymentEntity?.amount) ||
+        priceStringToPaise(order.amount)
+    );
+    targetResolution = await PaymentResolution.create(
+      {
+        orderId: order.id,
+        paymentAttemptId: attempt ? attempt.id : null,
+        rzpOrderId: attempt?.rzpOrderId || paymentEntity?.order_id || order.rzpOrderId || null,
+        rzpPaymentId: normalizedPaymentId,
+        amountPaise: targetAmountPaise,
+        currency: attempt?.currency || order.currency || 'INR',
+        environment: order.paymentEnvironment || PAYMENT_ENVIRONMENTS.TEST,
+        reason: isPrimaryPayment
+          ? MANUAL_RESOLUTION_REASONS.PRIMARY_PAYMENT_REFUNDED
+          : MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT,
+        details: isPrimaryPayment
+          ? `External refund recorded for primary payment ${normalizedPaymentId} (fulfillment state preserved as ${order.status}).`
+          : `External refund recorded for duplicate payment ${normalizedPaymentId}.`,
+        status: MANUAL_RESOLUTION_STATUSES.OPEN,
+        refundRecords: merged.records,
+      },
+      { transaction }
+    );
+    didMutate = true;
+  }
+
+  if (targetResolution) {
+    const prevStatus = targetResolution.status;
+    const prevRefunded = targetResolution.refundedAmountPaise;
+    const prevExtRefundId = targetResolution.externalRefundId;
+    const prevDetails = targetResolution.details;
+    const prevRecordsJson = JSON.stringify(targetResolution.refundRecords || {});
+    const nextRecordsJson = JSON.stringify(merged.records);
+
+    let nextExtRefundId = prevExtRefundId;
+    if (merged.latestProcessedRefundId) {
+      nextExtRefundId = merged.latestProcessedRefundId;
+    }
+
+    let nextRefundedPaise = prevRefunded;
+    if (verifiedCumulativePaise > 0 || prevRefunded !== null) {
+      nextRefundedPaise = verifiedCumulativePaise;
+    }
+
+    let nextStatus = prevStatus;
+    let nextResolvedAt = targetResolution.resolvedAt;
+    let nextDetails = prevDetails;
+
+    const isAlreadyResolved =
+      prevStatus === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
+      prevStatus === MANUAL_RESOLUTION_STATUSES.RESOLVED_MANUALLY;
+
+    if (!isAlreadyResolved) {
+      if (verifiedCumulativePaise >= targetResolution.amountPaise) {
+        nextStatus = MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED;
+        nextResolvedAt = targetResolution.resolvedAt || dbNow;
+      } else if (verifiedCumulativePaise > 0) {
+        nextStatus = MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED;
+      } else if (isFailed) {
+        if (
+          prevStatus !== MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED &&
+          !merged.hasPendingCreated
+        ) {
+          nextStatus = MANUAL_RESOLUTION_STATUSES.OPEN;
+        }
+        nextDetails = sanitizeShortString(
+          `External refund ${refundEntity?.id || ''} failed; manual resolution still required.`,
+          500
+        );
+      } else if (merged.hasPendingCreated && prevStatus === MANUAL_RESOLUTION_STATUSES.OPEN) {
+        nextStatus = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
+      }
+    }
+
+    const resChanged =
+      prevRecordsJson !== nextRecordsJson ||
+      nextExtRefundId !== prevExtRefundId ||
+      nextRefundedPaise !== prevRefunded ||
+      nextStatus !== prevStatus ||
+      nextDetails !== prevDetails;
+
+    if (resChanged) {
+      targetResolution.refundRecords = merged.records;
+      targetResolution.externalRefundId = nextExtRefundId;
+      targetResolution.refundedAmountPaise = nextRefundedPaise;
+      targetResolution.status = nextStatus;
+      targetResolution.resolvedAt = nextResolvedAt;
+      targetResolution.details = nextDetails;
+      // Only update provenance when this operation actually recorded new evidence or transitioned state
+      targetResolution.verifiedVia = source;
+      await targetResolution.save({ transaction });
+      didMutate = true;
+    }
+
+    const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
+
+    // Update order.paymentState based on whether this refund affects primary payment
+    // or closes an existing MANUAL_RESOLUTION_REQUIRED order. Refunds on duplicate secondary
+    // payments NEVER invalidate an otherwise FINALIZED primary payment!
+    if (isPrimaryPayment && hasVerifiedRefundProgress) {
+      if (
+        order.paymentState === null ||
+        order.paymentState === PAYMENT_STATES.FINALIZED ||
+        order.paymentState === PAYMENT_STATES.CAPTURED_PENDING_FINALIZATION ||
+        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
+      ) {
+        const nextOrderPaymentState =
+          remainingOpen === 0
+            ? PAYMENT_STATES.EXTERNALLY_RESOLVED
+            : PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
+        if (order.paymentState !== nextOrderPaymentState) {
+          order.paymentState = nextOrderPaymentState;
+          await order.save({ transaction });
+          didMutate = true;
+        }
+      }
+    } else if (
+      targetResolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
+      order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED &&
+      remainingOpen === 0
+    ) {
+      order.paymentState = PAYMENT_STATES.EXTERNALLY_RESOLVED;
+      await order.save({ transaction });
+      didMutate = true;
     }
   }
 
   return {
-    records: base,
-    processedSumPaise,
-    hasPendingCreated,
-    latestProcessedRefundId,
+    didMutate,
+    merged,
+    verifiedCumulativePaise,
+    order,
+    attempt,
+    resolution: targetResolution,
   };
 }
 
@@ -1066,162 +1372,35 @@ async function recordExternalRefund({
       lock: transaction.LOCK.UPDATE,
     });
 
-    let resolution = await PaymentResolution.findOne({
+    const resolution = await PaymentResolution.findOne({
       where: { rzpPaymentId: normalizedPaymentId, orderId: order.id },
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
 
-    const isPrimaryPayment =
-      !order.rzpPaymentId || order.rzpPaymentId === normalizedPaymentId;
-
-    const paymentReportedRefundedPaise =
-      Number.isInteger(paymentEntity?.amount_refunded) && paymentEntity.amount_refunded >= 0
-        ? paymentEntity.amount_refunded
-        : 0;
-
-    // Merge refund records across existing attempt/resolution maps so uniquely identified
-    // partial refunds accumulate accurately and duplicates/out-of-order events are idempotent.
-    const combinedExistingRecords = {
-      ...(attempt?.refundRecords && typeof attempt.refundRecords === 'object' ? attempt.refundRecords : {}),
-      ...(resolution?.refundRecords && typeof resolution.refundRecords === 'object' ? resolution.refundRecords : {}),
-    };
-
-    const merged = mergeRefundRecords(combinedExistingRecords, {
+    const result = await applyRefundRecordsInTransaction({
+      order,
+      attempt,
+      resolution,
+      normalizedPaymentId,
       refundEntity,
+      paymentEntity,
       isProcessed,
       isFailed,
+      trustPaymentReportedRefundedAmount: true,
+      allowCreateResolution: true,
+      source,
       dbNow,
+      transaction,
     });
 
-    const verifiedCumulativePaise = Math.max(
-      attempt?.amountRefundedPaise || 0,
-      resolution?.refundedAmountPaise || 0,
-      merged.processedSumPaise,
-      paymentReportedRefundedPaise
-    );
-
-    const hasVerifiedRefundProgress =
-      verifiedCumulativePaise > 0 ||
-      isProcessed ||
-      paymentEntity?.status === 'refunded';
-
-    if (attempt) {
-      attempt.refundRecords = merged.records;
-      attempt.amountRefundedPaise = verifiedCumulativePaise;
-
-      if (attempt.amountPaise > 0 && verifiedCumulativePaise >= attempt.amountPaise) {
-        attempt.status = PAYMENT_ATTEMPT_STATUSES.REFUNDED;
-        attempt.refundStatus = 'full';
-      } else if (verifiedCumulativePaise > 0) {
-        attempt.refundStatus = 'partial';
-      } else if (merged.hasPendingCreated) {
-        attempt.refundStatus = attempt.refundStatus || 'pending';
-      }
-      await attempt.save({ transaction });
-    }
-
-    // Create a PaymentResolution record if an external refund hits an order payment that had
-    // no existing resolution row (e.g., external refund of an otherwise finalized primary payment).
-    if (!resolution && hasVerifiedRefundProgress) {
-      const targetAmountPaise = Math.max(
-        1,
-        Number(attempt?.amountPaise) ||
-          Number(paymentEntity?.amount) ||
-          priceStringToPaise(order.amount)
-      );
-      resolution = await PaymentResolution.create(
-        {
-          orderId: order.id,
-          paymentAttemptId: attempt ? attempt.id : null,
-          rzpOrderId: attempt?.rzpOrderId || paymentEntity?.order_id || order.rzpOrderId || null,
-          rzpPaymentId: normalizedPaymentId,
-          amountPaise: targetAmountPaise,
-          currency: attempt?.currency || order.currency || 'INR',
-          environment: order.paymentEnvironment || PAYMENT_ENVIRONMENTS.TEST,
-          reason: isPrimaryPayment
-            ? MANUAL_RESOLUTION_REASONS.PRIMARY_PAYMENT_REFUNDED
-            : MANUAL_RESOLUTION_REASONS.DUPLICATE_CAPTURED_PAYMENT,
-          details: isPrimaryPayment
-            ? `External refund recorded for primary payment ${normalizedPaymentId} (fulfillment state preserved as ${order.status}).`
-            : `External refund recorded for duplicate payment ${normalizedPaymentId}.`,
-          status: MANUAL_RESOLUTION_STATUSES.OPEN,
-          refundRecords: merged.records,
-        },
-        { transaction }
-      );
-    }
-
-    if (resolution) {
-      resolution.refundRecords = merged.records;
-      resolution.verifiedVia = source;
-
-      const isAlreadyResolved =
-        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED ||
-        resolution.status === MANUAL_RESOLUTION_STATUSES.RESOLVED_MANUALLY;
-
-      if (merged.latestProcessedRefundId) {
-        resolution.externalRefundId = merged.latestProcessedRefundId;
-      } else if (refundEntity?.id && !isFailed && !resolution.externalRefundId) {
-        resolution.externalRefundId = refundEntity.id;
-      }
-
-      if (verifiedCumulativePaise > 0 || resolution.refundedAmountPaise !== null) {
-        resolution.refundedAmountPaise = verifiedCumulativePaise;
-      }
-
-      if (!isAlreadyResolved) {
-        if (verifiedCumulativePaise >= resolution.amountPaise) {
-          resolution.status = MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED;
-          resolution.resolvedAt = resolution.resolvedAt || dbNow;
-        } else if (verifiedCumulativePaise > 0) {
-          resolution.status = MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED;
-        } else if (isFailed) {
-          if (
-            resolution.status !== MANUAL_RESOLUTION_STATUSES.PARTIALLY_REFUNDED &&
-            !merged.hasPendingCreated
-          ) {
-            resolution.status = MANUAL_RESOLUTION_STATUSES.OPEN;
-          }
-          resolution.details = sanitizeShortString(
-            `External refund ${refundEntity?.id || ''} failed; manual resolution still required.`,
-            500
-          );
-        } else if (resolution.status === MANUAL_RESOLUTION_STATUSES.OPEN) {
-          resolution.status = MANUAL_RESOLUTION_STATUSES.REFUND_INITIATED_EXTERNAL;
-        }
-      }
-      await resolution.save({ transaction });
-
-      const remainingOpen = await countUnresolvedResolutionsInTransaction(order.id, transaction);
-
-      // Update order.paymentState based on whether this refund affects primary payment
-      // or closes an existing MANUAL_RESOLUTION_REQUIRED order. Refunds on duplicate secondary
-      // payments NEVER invalidate an otherwise FINALIZED primary payment!
-      if (isPrimaryPayment && hasVerifiedRefundProgress) {
-        if (
-          order.paymentState === null ||
-          order.paymentState === PAYMENT_STATES.FINALIZED ||
-          order.paymentState === PAYMENT_STATES.CAPTURED_PENDING_FINALIZATION ||
-          order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED
-        ) {
-          order.paymentState =
-            remainingOpen === 0
-              ? PAYMENT_STATES.EXTERNALLY_RESOLVED
-              : PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED;
-          await order.save({ transaction });
-        }
-      } else if (
-        resolution.status === MANUAL_RESOLUTION_STATUSES.EXTERNALLY_REFUNDED &&
-        order.paymentState === PAYMENT_STATES.MANUAL_RESOLUTION_REQUIRED &&
-        remainingOpen === 0
-      ) {
-        order.paymentState = PAYMENT_STATES.EXTERNALLY_RESOLVED;
-        await order.save({ transaction });
-      }
-    }
-
-    return { recorded: true, order, attempt, resolution };
+    return {
+      recorded: true,
+      didMutate: result.didMutate,
+      order: result.order,
+      attempt: result.attempt,
+      resolution: result.resolution,
+    };
   });
 }
 
@@ -1230,5 +1409,8 @@ module.exports = {
   recordAuthorizedPayment,
   recordFailedPayment,
   recordExternalRefund,
+  applyRefundRecordsInTransaction,
+  summarizeRefundRecords,
+  mergeRefundRecords,
   flagOrderManualResolution,
 };

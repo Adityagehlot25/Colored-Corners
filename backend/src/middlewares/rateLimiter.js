@@ -103,3 +103,30 @@ exports.createChangePasswordLimiters = ({
 const defaultChangePasswordLimiters = exports.createChangePasswordLimiters();
 exports.changePasswordAccountLimiter = defaultChangePasswordLimiters.accountLimiter;
 exports.changePasswordIpLimiter = defaultChangePasswordLimiters.ipLimiter;
+
+// 6. Staff External Refund Check Limiter: Bounds read-only Razorpay GET lookups per staff account
+exports.createRefundCheckLimiter = ({ windowMs = 15 * 60 * 1000, max } = {}) => {
+  const envMax = Number(process.env.REFUND_CHECK_RATE_LIMIT_MAX);
+  const resolvedMax =
+    max !== undefined
+      ? max
+      : Number.isInteger(envMax) && envMax > 0
+        ? envMax
+        : process.env.NODE_ENV === 'production'
+          ? 20
+          : 60;
+
+  return rateLimit({
+    windowMs,
+    max: resolvedMax,
+    keyGenerator: (req) =>
+      req.user?.id ? `refund-chk:${req.user.id}` : `refund-chk-ip:${ipKeyGenerator(req.ip)}`,
+    message: {
+      message: 'Too many refund status checks requested. Please wait a few minutes before retrying.',
+    },
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+};
+
+exports.refundCheckLimiter = exports.createRefundCheckLimiter();

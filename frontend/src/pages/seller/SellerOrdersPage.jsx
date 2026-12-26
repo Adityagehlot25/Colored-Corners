@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
   cancelSellerOrder,
+  checkManualPaymentRefundStatus,
   fetchManualPaymentResolutions,
   fetchSellerOrders,
   restoreCancelledOrderInventory,
   updateSellerOrderStatus,
 } from '../../utils/sellerApi';
+import { readSessionToken } from '../../utils/sessionManager';
 import { formatOrderItemDisplayFrontend, formatPaiseToInr, priceToPaise } from '../../utils/cartHelpers';
 
 const FALLBACK_TRANSITIONS = Object.freeze({
@@ -65,6 +67,20 @@ export default function SellerOrdersPage() {
   const [restoreQuantities, setRestoreQuantities] = useState({});
   const [isMutating, setIsMutating] = useState(false);
 
+  const [checkingResolutionIds, setCheckingResolutionIds] = useState({});
+  const [refundCheckFeedback, setRefundCheckFeedback] = useState({});
+  const isMountedRef = useRef(true);
+  const checkingResolutionIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const activeSet = checkingResolutionIdsRef.current;
+    return () => {
+      isMountedRef.current = false;
+      activeSet.clear();
+    };
+  }, []);
+
   const loadClosedAndResolutions = useCallback(async ({ showLoading = true } = {}) => {
     const token = localStorage.getItem('token');
     if (!token) return;
@@ -98,6 +114,99 @@ export default function SellerOrdersPage() {
     refreshOrders();
     await loadClosedAndResolutions();
   }, [loadClosedAndResolutions, refreshOrders]);
+
+  const handleCheckRefundStatus = useCallback(
+    async (resolutionRow) => {
+      const resolutionId = resolutionRow?.id;
+      if (!resolutionId || checkingResolutionIdsRef.current.has(resolutionId)) {
+        return;
+      }
+
+      const token = readSessionToken();
+      if (!token) {
+        handleSessionFailure({ response: { status: 401 } });
+        return;
+      }
+
+      checkingResolutionIdsRef.current.add(resolutionId);
+      setCheckingResolutionIds((prev) => ({ ...prev, [resolutionId]: true }));
+      setRefundCheckFeedback((prev) => {
+        if (!prev[resolutionId]) return prev;
+        const next = { ...prev };
+        delete next[resolutionId];
+        return next;
+      });
+
+      try {
+        const data = await checkManualPaymentRefundStatus({ token, resolutionId });
+        if (!isMountedRef.current || readSessionToken() !== token) {
+          return;
+        }
+
+        const updatedRes = data?.resolution;
+        const checkResult = data?.checkResult;
+        if (updatedRes) {
+          setResolutions((prev) =>
+            prev.map((row) =>
+              row.id === resolutionId ? { ...row, ...updatedRes } : row
+            )
+          );
+        }
+
+        setRefundCheckFeedback((prev) => ({
+          ...prev,
+          [resolutionId]: {
+            kind:
+              checkResult?.outcome === 'FULLY_REFUNDED' || checkResult?.outcome === 'PARTIALLY_REFUNDED'
+                ? 'success'
+                : checkResult?.outcome === 'PENDING_ONLY'
+                  ? 'pending'
+                  : checkResult?.outcome === 'FAILED_ONLY'
+                    ? 'warning'
+                    : 'info',
+            message:
+              checkResult?.message ||
+              'Refund status checked against Razorpay.',
+            checkedAt: checkResult?.checkedAt || null,
+          },
+        }));
+
+        if (checkResult?.changed) {
+          await refreshAllViews();
+        }
+      } catch (err) {
+        if (!isMountedRef.current || readSessionToken() !== token) {
+          return;
+        }
+        const { handled, classified } = handleSessionFailure(
+          err,
+          'Could not check refund status right now. Previous verified balance is preserved.',
+          token
+        );
+        const msg = handled
+          ? classified.message
+          : err?.response?.data?.message ||
+            'Could not check refund status right now. Previous verified balance is preserved.';
+        setRefundCheckFeedback((prev) => ({
+          ...prev,
+          [resolutionId]: {
+            kind: 'error',
+            message: msg,
+          },
+        }));
+      } finally {
+        checkingResolutionIdsRef.current.delete(resolutionId);
+        if (isMountedRef.current) {
+          setCheckingResolutionIds((prev) => {
+            const next = { ...prev };
+            delete next[resolutionId];
+            return next;
+          });
+        }
+      }
+    },
+    [handleSessionFailure, refreshAllViews]
+  );
 
   const executeStatusUpdate = async (orderId, newStatus, carrier = null, trackingId = null) => {
     if (isMutating) return;
@@ -581,7 +690,7 @@ export default function SellerOrdersPage() {
       {activeTab === 'resolutions' && (
         <div className="space-y-4">
           <div className="p-4 rounded-xl bg-amber-950/25 border border-amber-500/30 text-xs text-amber-200 leading-relaxed">
-            Payments listed below require manual assistance (e.g. cancelled pre-dispatch orders, duplicate captures, or late captures after stock depletion). Initiate refunds externally in your Razorpay Dashboard — verified refund webhooks automatically update refunded and outstanding balances here.
+            Payments listed below require manual assistance (e.g. cancelled pre-dispatch orders, duplicate captures, or late captures after stock depletion). Initiate refunds externally in your Razorpay Dashboard — verified refund webhooks or the per-row <strong>Check refund status</strong> button update refunded and outstanding balances here (read-only lookup; never issues refunds).
           </div>
 
           {resolutionsLoading && resolutions.length === 0 ? (
@@ -594,74 +703,135 @@ export default function SellerOrdersPage() {
             </div>
           ) : (
             <div className="flex flex-col gap-4">
-              {resolutions.map((res) => (
-                <div
-                  key={res.id}
-                  className="bg-white/5 p-5 rounded-2xl border border-[#222] space-y-3"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="font-mono text-xs text-gray-300">
-                        Order #{res.orderReference || res.orderId.split('-')[0]}
-                      </span>
-                      <span className="font-mono text-xs text-gray-400">
-                        Payment: {res.rzpPaymentId}
-                      </span>
-                      {res.paymentEnvironment === 'TEST' && (
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                          Test Mode
+              {resolutions.map((res) => {
+                const isChecking = Boolean(checkingResolutionIds[res.id]);
+                const feedback = refundCheckFeedback[res.id] || null;
+                return (
+                  <div
+                    key={res.id}
+                    data-testid={`resolution-row-${res.id}`}
+                    className="bg-white/5 p-5 rounded-2xl border border-[#222] space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                        <span className="font-mono text-xs text-gray-300">
+                          Order #{res.orderReference || res.orderId.split('-')[0]}
                         </span>
-                      )}
+                        <span className="font-mono text-xs text-gray-400 break-all">
+                          Payment: {res.rzpPaymentId}
+                        </span>
+                        {res.paymentEnvironment === 'TEST' && (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            Test Mode
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${
+                            RESOLUTION_STATUS_BADGES[res.status] || RESOLUTION_STATUS_BADGES.OPEN
+                          }`}
+                        >
+                          {res.status}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`check-refund-btn-${res.id}`}
+                          disabled={isChecking}
+                          onClick={() => void handleCheckRefundStatus(res)}
+                          className="px-3 py-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 text-amber-200 text-xs font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          {isChecking ? 'Checking...' : 'Check refund status'}
+                        </button>
+                      </div>
                     </div>
 
-                    <span
-                      className={`text-xs font-semibold px-2.5 py-1 rounded-full border ${
-                        RESOLUTION_STATUS_BADGES[res.status] || RESOLUTION_STATUS_BADGES.OPEN
-                      }`}
-                    >
-                      {res.status}
-                    </span>
-                  </div>
+                    <p className="text-sm text-white font-medium">
+                      {RESOLUTION_REASON_LABELS[res.reason] || res.reason}
+                    </p>
+                    {res.details && <p className="text-xs text-gray-400">{res.details}</p>}
 
-                  <p className="text-sm text-white font-medium">
-                    {RESOLUTION_REASON_LABELS[res.reason] || res.reason}
-                  </p>
-                  {res.details && <p className="text-xs text-gray-400">{res.details}</p>}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#222] text-xs">
+                      <div>
+                        <span className="text-gray-500 block">Captured Amount</span>
+                        <strong className="text-white text-sm">
+                          {formatPaiseToInr(res.capturedAmountPaise)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 block">Verified Refunded</span>
+                        <strong className="text-emerald-400 text-sm">
+                          {res.hasVerifiedRefund
+                            ? formatPaiseToInr(res.refundedAmountPaise)
+                            : '₹0 (Not verified)'}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 block">Outstanding Balance</span>
+                        <strong
+                          className={`text-sm ${
+                            res.outstandingAmountPaise > 0 ? 'text-amber-300' : 'text-gray-400'
+                          }`}
+                        >
+                          {formatPaiseToInr(res.outstandingAmountPaise)}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-gray-500 block">Order State</span>
+                        <span className="text-gray-200 font-mono">
+                          {res.orderStatus} / {res.paymentState}
+                        </span>
+                      </div>
+                    </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-[#222] text-xs">
-                    <div>
-                      <span className="text-gray-500 block">Captured Amount</span>
-                      <strong className="text-white text-sm">
-                        {formatPaiseToInr(res.capturedAmountPaise)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-gray-500 block">Verified Refunded</span>
-                      <strong className="text-emerald-400 text-sm">
-                        {res.hasVerifiedRefund
-                          ? formatPaiseToInr(res.refundedAmountPaise)
-                          : '₹0 (Not verified)'}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-gray-500 block">Outstanding Balance</span>
-                      <strong
-                        className={`text-sm ${
-                          res.outstandingAmountPaise > 0 ? 'text-amber-300' : 'text-gray-400'
+                    {(res.hasPendingRefund || res.hasFailedRefund || res.hasAmbiguousLegacyRefund || res.verifiedVia) && (
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-gray-400">
+                        {res.hasPendingRefund && (
+                          <span className="text-yellow-300">
+                            Pending confirmation: {formatPaiseToInr(res.pendingRefundPaise)} ({res.pendingRefundCount})
+                          </span>
+                        )}
+                        {res.hasFailedRefund && (
+                          <span className="text-red-300">
+                            Failed refund attempt(s): {formatPaiseToInr(res.failedRefundPaise)} ({res.failedRefundCount})
+                          </span>
+                        )}
+                        {res.hasAmbiguousLegacyRefund && (
+                          <span className="text-amber-300">
+                            Legacy refund ID recorded without verified amount — manual review advised.
+                          </span>
+                        )}
+                        {res.verifiedVia && (
+                          <span>
+                            Source: <span className="font-mono text-gray-300">{res.verifiedVia}</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {feedback && (
+                      <div
+                        role={feedback.kind === 'error' ? 'alert' : 'status'}
+                        data-testid={`resolution-feedback-${res.id}`}
+                        className={`p-3 rounded-lg border text-xs ${
+                          feedback.kind === 'error'
+                            ? 'bg-red-950/30 border-red-500/40 text-red-300'
+                            : feedback.kind === 'success'
+                              ? 'bg-emerald-950/30 border-emerald-500/35 text-emerald-300'
+                              : feedback.kind === 'pending'
+                                ? 'bg-yellow-950/30 border-yellow-500/35 text-yellow-200'
+                                : feedback.kind === 'warning'
+                                  ? 'bg-amber-950/30 border-amber-500/35 text-amber-200'
+                                  : 'bg-white/[0.04] border-[#333] text-gray-300'
                         }`}
                       >
-                        {formatPaiseToInr(res.outstandingAmountPaise)}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-gray-500 block">Order State</span>
-                      <span className="text-gray-200 font-mono">
-                        {res.orderStatus} / {res.paymentState}
-                      </span>
-                    </div>
+                        {feedback.message}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
