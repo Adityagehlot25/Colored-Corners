@@ -13,8 +13,8 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 - **Verification Date:** `2026-12-26`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `726aeafd7a41d3be9a391d71bb14842e1f8e9052`
-- **Local Working-Tree Scope:** Batch 03A (refund evidence conflict rejection & pending-to-failed transition corrections in `refundCheckService.js`, `paymentFinalizationService.js`, and `batch03aRefundCorrections.test.js`). Batch 03 is committed at `726aeaf`; Migration `009` confirmed applied read-only on `colored_corners_dev_v2`.
+- **Baseline Commit:** `796eac618bfb5391c6fb09e9e6d1872a844af5b9`
+- **Local Working-Tree Scope:** Batch 03B (pending-refund ID membership & combined exposure guards in `refundCheckService.js` and `paymentFinalizationService.js`, `batch03bPendingRefundConflicts.test.js`, and flag-aware updates to `productApi.test.js`, `regression.test.js`, and `securityAuthz.test.js`). Batch 03 (`726aeaf`) and Batch 03A (`796eac6`) are committed; Migration `009` confirmed applied read-only on `colored_corners_dev_v2`.
 - **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred post-launch scope and maintainability cleanups. Batch 03 keeps `CC-047` (automated payouts), `CC-048` (customer cancellation requests), `CC-049` (returns/exchanges), `CC-050` (WhatsApp), `CC-051` (courier APIs), `CC-043` (GST), and `CC-044` (live Razorpay) strictly **open/deferred**.
 
 ---

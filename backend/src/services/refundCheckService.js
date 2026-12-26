@@ -159,21 +159,27 @@ function checkLocalVsProviderConflicts({
       : {};
   const providerById = new Map(providerRefunds.map((r) => [r.id, r]));
 
-  // For a COMPLETE staff snapshot, every locally verified processed refund ID MUST appear
-  // with matching amount and processed status — never allow a replaced processed ID even if
-  // totals stay equal or below the capture limit.
+  // For a COMPLETE staff snapshot, every locally verified processed refund ID AND every
+  // outstanding local pending refund ID MUST appear with matching amount and compatible status.
+  // Never allow a replaced processed or pending ID even if totals stay equal or below capture limit.
   for (const [localId, localRec] of Object.entries(baseRecords)) {
     if (!localRec || typeof localRec !== 'object') continue;
-    if (localRec.status !== 'processed') continue;
+    const localStatus = String(localRec.status || 'created').trim().toLowerCase();
+    const isLocalProcessed = localStatus === 'processed';
+    const isLocalPending = localStatus === 'created' || localStatus === 'pending';
+
+    if (!isLocalProcessed && !isLocalPending) continue;
 
     const providerRec = providerById.get(localId);
     if (!providerRec) {
       return {
         ok: false,
-        message: `Previously verified processed refund ${localId} is missing from Razorpay's refund list. Previous balance preserved; manual review required.`,
+        message: isLocalProcessed
+          ? `Previously verified processed refund ${localId} is missing from Razorpay's refund list. Previous balance preserved; manual review required.`
+          : `Previously recorded pending refund ${localId} is missing from Razorpay's refund list. Previous balance preserved; manual review required.`,
       };
     }
-    if (providerRec.status !== 'processed') {
+    if (isLocalProcessed && providerRec.status !== 'processed') {
       return {
         ok: false,
         message: `Provider refund status for ${localId} conflicts with previously verified processed status. Previous balance preserved; manual review required.`,
@@ -182,7 +188,7 @@ function checkLocalVsProviderConflicts({
     if (Number.isInteger(localRec.amountPaise) && localRec.amountPaise !== providerRec.amount) {
       return {
         ok: false,
-        message: `Provider refund amount for ${localId} disagrees with previously verified processed evidence. Previous balance preserved; manual review required.`,
+        message: `Provider refund amount for ${localId} disagrees with previously recorded ${isLocalProcessed ? 'processed' : 'pending'} evidence. Previous balance preserved; manual review required.`,
       };
     }
   }

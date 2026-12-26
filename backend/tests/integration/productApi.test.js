@@ -10,7 +10,18 @@ const {
   createLegacyProduct,
   jsonRequest,
 } = require('../helpers/testDb');
-const { Product, ProductVariant, Order, OrderItem, Cart, CartItem, Review } = require('../../src/models');
+const { Product, ProductVariant, ProductImage, Order, OrderItem, Cart, CartItem, Review } = require('../../src/models');
+
+async function withVariantStorefrontFlag(enabled, fn) {
+  const prev = process.env.VARIANT_STOREFRONT_ENABLED;
+  process.env.VARIANT_STOREFRONT_ENABLED = enabled ? 'true' : 'false';
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.VARIANT_STOREFRONT_ENABLED;
+    else process.env.VARIANT_STOREFRONT_ENABLED = prev;
+  }
+}
 
 describe('Functional API Tests: Product & Variant Management', () => {
   let srv;
@@ -281,18 +292,70 @@ describe('Functional API Tests: Product & Variant Management', () => {
     assert.equal(await ProductVariant.count(), 0);
     assert.equal(legacyProd.sku, 'LEG-UNIQ-1');
 
-    // Create valid variant product and verify publishing via PUT is blocked (409)
+    // Create valid variant draft lacking description & photo and test publishing under BOTH flag modes
     const draftRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
       token: seller.token,
       body: { name: 'Linen Pouch', category: 'Bags & Pouches', price: '499.00', stock: 5, sku: 'BP-DUP-CHECK' },
     });
     assert.equal(draftRes.status, 201);
 
-    const publishRes = await jsonRequest(srv.baseUrl, 'PUT', `/products/${draftRes.data.id}`, {
-      token: seller.token,
-      body: { status: 'ACTIVE' },
+    // Flag OFF: rollout gate blocks publishing with 409; draft stays private and unchanged
+    await withVariantStorefrontFlag(false, async () => {
+      const pubOff = await jsonRequest(srv.baseUrl, 'PUT', `/products/${draftRes.data.id}`, {
+        token: seller.token,
+        body: { status: 'ACTIVE' },
+      });
+      assert.equal(pubOff.status, 409);
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${draftRes.data.id}`)).status, 404);
+      const afterOff = await Product.findByPk(draftRes.data.id);
+      assert.equal(afterOff.status, 'DRAFT');
+      assert.equal(afterOff.name, 'Linen Pouch');
     });
-    assert.equal(publishRes.status, 409);
+
+    // Flag ON: missing description fails with 400; missing photo fails with 400; eligible draft publishes
+    await withVariantStorefrontFlag(true, async () => {
+      const pubNoDesc = await jsonRequest(srv.baseUrl, 'PUT', `/products/${draftRes.data.id}`, {
+        token: seller.token,
+        body: { status: 'ACTIVE' },
+      });
+      assert.equal(pubNoDesc.status, 400);
+      assert.match(pubNoDesc.data.message || '', /description/i);
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${draftRes.data.id}`)).status, 404);
+      assert.equal((await Product.findByPk(draftRes.data.id)).status, 'DRAFT');
+
+      const pubNoPhoto = await jsonRequest(srv.baseUrl, 'PUT', `/products/${draftRes.data.id}`, {
+        token: seller.token,
+        body: { desc: 'Hand-stitched natural linen pouch.', status: 'ACTIVE' },
+      });
+      assert.equal(pubNoPhoto.status, 400);
+      assert.match(pubNoPhoto.data.message || '', /photograph|image/i);
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${draftRes.data.id}`)).status, 404);
+      assert.equal((await Product.findByPk(draftRes.data.id)).status, 'DRAFT');
+
+      const readyImg = await ProductImage.create({
+        uploadedBy: seller.user.id,
+        publicId: 'coloured-corners/test/products/linen-pouch-img',
+        assetId: 'mock_asset_linen_pouch_1',
+        secureUrl: 'https://res.cloudinary.com/test-cloud/image/upload/v1700000001/coloured-corners/test/products/linen-pouch-img.png',
+        version: '1700000001',
+        format: 'png',
+        width: 800,
+        height: 800,
+        bytes: 12345,
+        state: 'READY',
+      });
+      const pubOk = await jsonRequest(srv.baseUrl, 'PUT', `/products/${draftRes.data.id}`, {
+        token: seller.token,
+        body: {
+          desc: 'Hand-stitched natural linen pouch.',
+          imageAssetIds: [readyImg.id],
+          status: 'ACTIVE',
+        },
+      });
+      assert.equal(pubOk.status, 200);
+      assert.equal(pubOk.data.status, 'ACTIVE');
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${draftRes.data.id}`)).status, 200);
+    });
 
     // Duplicate SKU on second product creation returns 409
     const dupSkuRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {

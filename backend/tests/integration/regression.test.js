@@ -15,6 +15,17 @@ const {
   jsonRequest,
 } = require('../helpers/testDb');
 const { User, Product, Review, InventoryReservation } = require('../../src/models');
+
+async function withVariantStorefrontFlag(enabled, fn) {
+  const prev = process.env.VARIANT_STOREFRONT_ENABLED;
+  process.env.VARIANT_STOREFRONT_ENABLED = enabled ? 'true' : 'false';
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.VARIANT_STOREFRONT_ENABLED;
+    else process.env.VARIANT_STOREFRONT_ENABLED = prev;
+  }
+}
 const oauthService = require('../../src/services/oauthService');
 
 describe('Existing Functionality Regression Tests', () => {
@@ -177,11 +188,30 @@ describe('Existing Functionality Regression Tests', () => {
       status: 'OUT_OF_STOCK',
     });
 
-    // Public catalog & filters
-    const allRes = await jsonRequest(srv.baseUrl, 'GET', '/products');
-    assert.equal(allRes.status, 200);
-    assert.equal(allRes.data.length, 1);
-    assert.equal(allRes.data[0].id, p1.id);
+    // Public catalog & filters under BOTH flag modes (explicitly verifying ordering & availability)
+    await withVariantStorefrontFlag(false, async () => {
+      const allOff = await jsonRequest(srv.baseUrl, 'GET', '/products');
+      assert.equal(allOff.status, 200);
+      assert.deepEqual(
+        allOff.data.map((p) => p.id),
+        [p1.id]
+      );
+    });
+
+    await withVariantStorefrontFlag(true, async () => {
+      const allOn = await jsonRequest(srv.baseUrl, 'GET', '/products');
+      assert.equal(allOn.status, 200);
+      assert.deepEqual(
+        allOn.data.map((p) => p.id),
+        [p1.id, p2.id]
+      );
+      // Sold-out tote stays unpurchasable
+      const addOos = await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+        token: customer.token,
+        body: { productId: p2.id, quantity: 1 },
+      });
+      assert.equal(addOos.status, 409);
+    });
 
     const catRes = await jsonRequest(srv.baseUrl, 'GET', '/products?category=Tableware&q=Stoneware');
     assert.equal(catRes.status, 200);

@@ -17,7 +17,18 @@ const {
   createLegacyProduct,
   jsonRequest,
 } = require('../helpers/testDb');
-const { User, Product, ProductVariant, Cart, CartItem } = require('../../src/models');
+const { User, Product, ProductVariant, ProductImage, Cart, CartItem } = require('../../src/models');
+
+async function withVariantStorefrontFlag(enabled, fn) {
+  const prev = process.env.VARIANT_STOREFRONT_ENABLED;
+  process.env.VARIANT_STOREFRONT_ENABLED = enabled ? 'true' : 'false';
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.VARIANT_STOREFRONT_ENABLED;
+    else process.env.VARIANT_STOREFRONT_ENABLED = prev;
+  }
+}
 
 describe('Authorization & Adversarial Security Tests', () => {
   let srv;
@@ -268,28 +279,6 @@ describe('Authorization & Adversarial Security Tests', () => {
   });
 
   it('prevents variant-managed drafts and unpublished products from entering public catalog, cart, or checkout', async () => {
-    const managedRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
-      token: sellerA.token,
-      body: { name: 'Private Variant Draft', category: 'Beddings', price: '1899.00', stock: 10 },
-    });
-    const managed = managedRes.data;
-
-    // Even if forced ACTIVE in SQL directly, public endpoints, cart, and checkout MUST still reject VARIANT mode
-    await Product.update({ status: 'ACTIVE' }, { where: { id: managed.id } });
-
-    const pubList = await jsonRequest(srv.baseUrl, 'GET', '/products');
-    assert.equal(pubList.status, 200);
-    assert.equal(pubList.data.some((p) => p.id === managed.id), false);
-
-    const pubDetail = await jsonRequest(srv.baseUrl, 'GET', `/products/${managed.id}`);
-    assert.equal(pubDetail.status, 404);
-
-    const cartAddManaged = await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
-      token: customer.token,
-      body: { productId: managed.id, quantity: 1 },
-    });
-    assert.equal(cartAddManaged.status, 409);
-
     const shippingAddress = {
       recipientName: 'Security Test Customer',
       flat: '12A',
@@ -300,39 +289,192 @@ describe('Authorization & Adversarial Security Tests', () => {
       phone: '9876543210',
     };
 
-    // Even if a VARIANT item already exists in a persisted cart while the flag is off, checkout MUST reject it
-    const seededCart = await Cart.create({ userId: customer.user.id });
-    const managedDefaultVariant = await ProductVariant.findOne({
-      where: { productId: managed.id },
+    // 1. REAL DRAFT privacy applies in BOTH modes (never visible, 404 detail, rejected by cart & checkout even with valid variantId)
+    const draftCustomer = await createTestUser({ role: 'CUSTOMER', email: 'sec_draft@test.local' });
+    const draftRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: { name: 'True Private Draft', category: 'Beddings', price: '1899.00', stock: 10 },
     });
-    const seededVariantItem = await CartItem.create({
-      cartId: seededCart.id,
-      productId: managed.id,
-      variantId: managedDefaultVariant.id,
+    assert.equal(draftRes.status, 201);
+    const trueDraft = draftRes.data;
+    const draftVariant = await ProductVariant.findOne({ where: { productId: trueDraft.id } });
+
+    const draftList = await jsonRequest(srv.baseUrl, 'GET', '/products');
+    assert.equal(draftList.status, 200);
+    assert.equal(draftList.data.some((p) => p.id === trueDraft.id), false);
+    assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${trueDraft.id}`)).status, 404);
+    assert.equal(
+      (await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+        token: draftCustomer.token,
+        body: { productId: trueDraft.id, variantId: draftVariant.id, quantity: 1 },
+      })).status,
+      409
+    );
+    const draftCart = await Cart.create({ userId: draftCustomer.user.id });
+    const draftCartItem = await CartItem.create({
+      cartId: draftCart.id,
+      productId: trueDraft.id,
+      variantId: draftVariant.id,
       quantity: 1,
     });
+    assert.equal(
+      (await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
+        token: draftCustomer.token,
+        body: { idempotencyKey: crypto.randomUUID(), shippingAddress },
+      })).status,
+      409
+    );
+    assert.equal(
+      (await jsonRequest(srv.baseUrl, 'POST', '/orders/checkout', {
+        token: draftCustomer.token,
+        body: { idempotencyKey: crypto.randomUUID(), shippingAddress },
+      })).status,
+      409
+    );
+    await draftCartItem.destroy();
 
-    const checkoutManaged = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
-      token: customer.token,
-      body: {
-        idempotencyKey: crypto.randomUUID(),
-        shippingAddress,
-      },
+    // 2. FLAG OFF: Even if a VARIANT row is forced ACTIVE in SQL, public endpoints, cart, and both checkout endpoints MUST reject it
+    const offCustomer = await createTestUser({ role: 'CUSTOMER', email: 'sec_off@test.local' });
+    const forcedRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerA.token,
+      body: { name: 'Forced Active Variant', category: 'Beddings', price: '1899.00', stock: 10 },
     });
-    assert.equal(checkoutManaged.status, 409);
+    const forcedProd = forcedRes.data;
+    const forcedVariant = await ProductVariant.findOne({ where: { productId: forcedProd.id } });
+    await Product.update({ status: 'ACTIVE' }, { where: { id: forcedProd.id } });
 
-    const legacyCheckoutRoute = await jsonRequest(srv.baseUrl, 'POST', '/orders/checkout', {
-      token: customer.token,
-      body: {
-        idempotencyKey: crypto.randomUUID(),
-        shippingAddress,
-      },
+    await withVariantStorefrontFlag(false, async () => {
+      const pubList = await jsonRequest(srv.baseUrl, 'GET', '/products');
+      assert.equal(pubList.status, 200);
+      assert.equal(pubList.data.some((p) => p.id === forcedProd.id), false);
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${forcedProd.id}`)).status, 404);
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: offCustomer.token,
+          body: { productId: forcedProd.id, quantity: 1 },
+        })).status,
+        409
+      );
+
+      const seededCart = await Cart.create({ userId: offCustomer.user.id });
+      const seededItem = await CartItem.create({
+        cartId: seededCart.id,
+        productId: forcedProd.id,
+        variantId: forcedVariant.id,
+        quantity: 1,
+      });
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
+          token: offCustomer.token,
+          body: { idempotencyKey: crypto.randomUUID(), shippingAddress },
+        })).status,
+        409
+      );
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/orders/checkout', {
+          token: offCustomer.token,
+          body: { idempotencyKey: crypto.randomUUID(), shippingAddress },
+        })).status,
+        409
+      );
+      await seededItem.destroy();
     });
-    assert.equal(legacyCheckoutRoute.status, 409);
 
-    await seededVariantItem.destroy();
+    // 3. FLAG ON: Legitimately published configurable variant product enforces variantId, ownership, disabled-variant guard, and valid purchase
+    const onCustomer = await createTestUser({ role: 'CUSTOMER', email: 'sec_on@test.local' });
+    const otherProdRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+      token: sellerB.token,
+      body: { name: 'Foreign Owner Item', category: 'Tableware', price: '299.00', stock: 4 },
+    });
+    const foreignVariant = otherProdRes.data.variants[0];
 
-    // Unpublished legacy product in an existing cart: cart stays intact & removable, checkout blocked
+    await withVariantStorefrontFlag(true, async () => {
+      const cfgRes = await jsonRequest(srv.baseUrl, 'POST', '/products', {
+        token: sellerA.token,
+        body: {
+          name: 'Published Linen Throw',
+          category: 'Beddings',
+          variants: [
+            { attributes: { color: 'Terracotta', size: 'Medium' }, price: '1499.00', stock: 5, isActive: true },
+            { attributes: { color: 'Slate', size: 'Large' }, price: '1799.00', stock: 3, isActive: false },
+          ],
+        },
+      });
+      assert.equal(cfgRes.status, 201);
+      const cfgId = cfgRes.data.id;
+      const enabledVar = cfgRes.data.variants.find((v) => v.isActive);
+      const disabledVar = cfgRes.data.variants.find((v) => !v.isActive);
+
+      const readyImg = await ProductImage.create({
+        uploadedBy: sellerA.user.id,
+        publicId: 'coloured-corners/test/products/sec-throw-img',
+        assetId: 'mock_asset_sec_throw_1',
+        secureUrl: 'https://res.cloudinary.com/test-cloud/image/upload/v1700000002/coloured-corners/test/products/sec-throw-img.png',
+        version: '1700000002',
+        format: 'png',
+        width: 800,
+        height: 800,
+        bytes: 12345,
+        state: 'READY',
+      });
+
+      const pubCfg = await jsonRequest(srv.baseUrl, 'PUT', `/products/${cfgId}`, {
+        token: sellerA.token,
+        body: {
+          desc: 'Woven cotton throw.',
+          imageAssetIds: [readyImg.id],
+          status: 'ACTIVE',
+        },
+      });
+      assert.equal(pubCfg.status, 200);
+
+      // Public visibility once legitimately published
+      const pubOnList = await jsonRequest(srv.baseUrl, 'GET', '/products');
+      assert.equal(pubOnList.status, 200);
+      assert.equal(pubOnList.data.some((p) => p.id === cfgId), true);
+      assert.equal((await jsonRequest(srv.baseUrl, 'GET', `/products/${cfgId}`)).status, 200);
+
+      // Missing variantId rejected (400)
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: onCustomer.token,
+          body: { productId: cfgId, quantity: 1 },
+        })).status,
+        400
+      );
+
+      // Foreign-product variantId rejected (400/404/409)
+      const foreignAdd = await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+        token: onCustomer.token,
+        body: { productId: cfgId, variantId: foreignVariant.id, quantity: 1 },
+      });
+      assert.equal([400, 404, 409].includes(foreignAdd.status), true);
+
+      // Disabled variant rejected (409)
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: onCustomer.token,
+          body: { productId: cfgId, variantId: disabledVar.id, quantity: 1 },
+        })).status,
+        409
+      );
+
+      // Valid enabled variant adds and initiates checkout cleanly
+      assert.equal(
+        (await jsonRequest(srv.baseUrl, 'POST', '/cart/add', {
+          token: onCustomer.token,
+          body: { productId: cfgId, variantId: enabledVar.id, quantity: 1 },
+        })).status,
+        200
+      );
+      const validChk = await jsonRequest(srv.baseUrl, 'POST', '/payments/checkout', {
+        token: onCustomer.token,
+        body: { idempotencyKey: crypto.randomUUID(), shippingAddress },
+      });
+      assert.equal(validChk.status, 200);
+    });
+
+    // 4. Unpublished legacy product in an existing cart: cart stays intact & removable, checkout blocked
     const legacyProd = await createLegacyProduct({
       sellerId: sellerA.user.id,
       status: 'ACTIVE',

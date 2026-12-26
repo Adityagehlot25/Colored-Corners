@@ -1249,6 +1249,19 @@ async function applyRefundRecordsInTransaction({
     );
   }
 
+  // Unique processed credit plus distinct still-pending refund exposure cannot exceed the
+  // captured payment amount. Failed attempts remain evidence and do not consume refundable balance.
+  if (
+    expectedCapPaise > 0 &&
+    Math.max(existingVerifiedPaise, merged.processedSumPaise) + merged.pendingSumPaise >
+      expectedCapPaise
+  ) {
+    throw new AppError(
+      409,
+      'Combined verified and pending refunds exceed the captured payment amount. Previous balance preserved; manual review required.'
+    );
+  }
+
   const hasVerifiedRefundProgress =
     verifiedCumulativePaise > 0 ||
     isProcessed ||
