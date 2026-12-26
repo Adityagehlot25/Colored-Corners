@@ -13,8 +13,8 @@ This document preserves technical debt, architectural concerns, correctness issu
 
 - **Verification Date:** `2026-12-24`
 - **Branch:** `ui/catalogue_product`
-- **Baseline Commit:** `3a906deb2b6873b73d0e9b45e75afa30a74e4754`
-- **Local Working-Tree Scope:** Batch 02 Saved Addresses & Faster Checkout (`Migration 009`, `SavedAddress`, `/addresses` API, `DeliveryAddressForm`, `SavedAddressesSection`, `Checkout`/`Profile`/`OrderSuccess`/`OrderFailed`/`OrderHistory`/`CartContext`/`sessionManager` account-switching fixes, `batch02SavedAddresses.test.js`, `migrations.test.js`, docs). Prior Phase 4A–5B.1B Batch 01A work is committed through `3a906de`.
+- **Baseline Commit:** `14b49a9abdedd5096bd4541c068469d959b7aed4`
+- **Local Working-Tree Scope:** Batch 02A Checkout Corrections & Reliable Storefront Feedback (`addressHelpers.js`, `checkoutState.js`, `storefrontState.js`, `CheckoutAddressSelector.jsx`, `Checkout.jsx`, `CartContext.jsx`, `CartSidebar.jsx`, `Dashboard.jsx`, `batch02aCheckout.test.js`, `batch02aStorefront.test.js`, docs). Prior Batch 02 work is committed at `14b49a9` (Migration `009` still requires local dev DB confirmation).
 - **Scope Note:** `CC-001`–`CC-040` reflect repository backlog items; `CC-041`–`CC-042` capture post-launch review reactivation and media scale; `CC-043`–`CC-044` track mandatory commercial launch prerequisites (tax/GST & live Razorpay activation); `CC-045`–`CC-052` capture explicitly deferred Phase 4 post-launch scope and maintainability cleanups. Phases `4D` and `4E` complete/harden `CC-001`, `CC-005`, `CC-006`, `CC-007`, `CC-009`, `CC-011`, and `CC-022` locally, leaving owner manual review (`VARIANT_STOREFRONT_ENABLED` + live webhook secret setup if desired) and commercial launch blockers (`CC-043`, `CC-044`) ahead.
 
 ---
@@ -318,7 +318,7 @@ Explicit milestones blocked by unresolved issues (e.g., *Before enabling real pa
 
 #### CC-039 — Lint and legacy utility cleanup
 - **Severity:** P3 | **Benefit:** Medium (cleaner, lint-compliant codebase) | **Effort:** M | **Verification:** Verified Open | **Scheduling:** Deferred
-- **Issue:** `cd frontend && npm run lint` reports 11 problems (11 errors, 0 warnings) across legacy frontend files (`SignIn.jsx` unused `React` error eliminated in Phase 5B.1B); `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md).
+- **Issue:** `cd frontend && npm run lint` reports 11 problems (11 errors, 0 warnings) across legacy frontend files (unchanged by Batch 02A; `SignIn.jsx` unused `React` error eliminated in Phase 5B.1B); `frontend/src/sharedStyles.js` is unused. See [CURRENT_STATE.md](./CURRENT_STATE.md).
 - **Files:** `frontend/eslint.config.js`, `frontend/src/sharedStyles.js`, `CartContext.jsx`, `Profile.jsx`, `SellerDashboard.jsx`.
 
 #### CC-040 — Documentation and implementation reconciliation

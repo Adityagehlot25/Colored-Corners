@@ -1,4 +1,8 @@
-import { formatAddressLabel, formatFullAddressLines } from '../../utils/addressHelpers';
+import {
+  formatAddressLabel,
+  formatFullAddressLines,
+  getVisibleCheckoutAddresses,
+} from '../../utils/addressHelpers';
 
 const INITIAL_VISIBLE_SAVED_COUNT = 3;
 
@@ -37,6 +41,7 @@ export default function CheckoutAddressSelector({
   selectedSource = 'none',
   selectedAddress = null,
   confirmedOneTimeAddress = null,
+  conflictedAddressId = null,
   showAllSaved = false,
   onToggleShowAll,
   onSelectSaved,
@@ -47,22 +52,18 @@ export default function CheckoutAddressSelector({
   disabled = false,
 }) {
   const hasMultipleSaved = savedAddresses.length > 1;
-  const hasOverflow = savedAddresses.length > INITIAL_VISIBLE_SAVED_COUNT;
-
-  const visibleSavedAddresses = (() => {
-    if (showAllSaved || !hasOverflow) return savedAddresses;
-    const base = savedAddresses.slice(0, INITIAL_VISIBLE_SAVED_COUNT);
-    if (
-      selectedSource === 'saved' &&
-      selectedAddress &&
-      !base.some((entry) => entry.id === selectedAddress.id)
-    ) {
-      return [...base, selectedAddress];
-    }
-    return base;
-  })();
-
-  const hiddenCount = Math.max(0, savedAddresses.length - visibleSavedAddresses.length);
+  const {
+    visibleSaved: visibleSavedAddresses,
+    hiddenCount,
+    showToggle,
+    isExpanded,
+  } = getVisibleCheckoutAddresses({
+    savedAddresses,
+    selectedSource,
+    selectedAddressId: selectedAddress?.id ?? null,
+    showAllSaved,
+    maxCollapsed: INITIAL_VISIBLE_SAVED_COUNT,
+  });
   const showDeliveringHereTag = hasMultipleSaved || Boolean(confirmedOneTimeAddress);
 
   return (
@@ -132,20 +133,27 @@ export default function CheckoutAddressSelector({
           </div>
         )}
 
-        {/* Saved address radio cards (default first, all visible up to 3 or expanded) */}
+        {/* Saved address radio cards (default first, up to 3 when collapsed) */}
         {visibleSavedAddresses.map((entry) => {
           const isSelected = selectedSource === 'saved' && selectedAddress?.id === entry.id;
+          const isConflicted = Boolean(isSelected && conflictedAddressId && entry.id === conflictedAddressId);
           const label = formatAddressLabel(entry);
           const radioId = `checkout-radio-addr-${entry.id}`;
 
           return (
             <div
               key={entry.id}
-              data-testid={isSelected ? 'checkout-deliver-to-summary' : 'checkout-saved-address-option'}
+              data-testid={
+                isSelected && !isConflicted
+                  ? 'checkout-deliver-to-summary'
+                  : 'checkout-saved-address-option'
+              }
               className={`flex items-start gap-3 rounded-xl border p-4 transition-colors min-w-0 has-[input:focus-visible]:ring-2 has-[input:focus-visible]:ring-[#5C5140] has-[input:focus-visible]:ring-offset-2 ${
-                isSelected
-                  ? 'border-[#5C5140] bg-[#FAF4E8]/75 shadow-2xs'
-                  : 'border-[#E8E1D3] bg-white hover:border-[#DBD0BC] hover:bg-[#FAF4E8]/35'
+                isConflicted
+                  ? 'border-[#9A3424]/50 bg-[#FDF5F3]/60'
+                  : isSelected
+                    ? 'border-[#5C5140] bg-[#FAF4E8]/75 shadow-2xs'
+                    : 'border-[#E8E1D3] bg-white hover:border-[#DBD0BC] hover:bg-[#FAF4E8]/35'
               } ${disabled ? 'opacity-65' : ''}`}
             >
               <label
@@ -171,10 +179,17 @@ export default function CheckoutAddressSelector({
                         Default
                       </span>
                     )}
-                    {isSelected && showDeliveringHereTag && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-[#5C5140]/30 bg-white text-[#3A332B] text-xs font-medium">
-                        Delivering here
+                    {isConflicted ? (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-[#E8BEB7] bg-[#FCECE9] text-[#9A3424] text-xs font-medium">
+                        Updated — review above
                       </span>
+                    ) : (
+                      isSelected &&
+                      showDeliveringHereTag && (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full border border-[#5C5140]/30 bg-white text-[#3A332B] text-xs font-medium">
+                          Delivering here
+                        </span>
+                      )
                     )}
                   </div>
                   <AddressDetailsBlock shippingAddress={entry.shippingAddress} />
@@ -195,15 +210,15 @@ export default function CheckoutAddressSelector({
         })}
       </fieldset>
 
-      {hasOverflow && (
+      {showToggle && (
         <button
           type="button"
           disabled={disabled}
           onClick={() => onToggleShowAll?.()}
-          aria-expanded={showAllSaved}
+          aria-expanded={isExpanded}
           className="text-xs font-medium text-[#5C5140] underline underline-offset-4 hover:text-[#3A332B] transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5C5140]"
         >
-          {showAllSaved
+          {isExpanded
             ? 'Show fewer saved addresses'
             : `Show all saved addresses (${hiddenCount} more)`}
         </button>

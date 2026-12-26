@@ -212,3 +212,59 @@ export function pickPredictedDefaultAfterDelete(list, deletingId) {
     return String(b?.id || '').localeCompare(String(a?.id || ''));
   })[0];
 }
+
+/**
+ * Derives the visible saved-address cards for the checkout selector strictly
+ * from the current sorted saved list (never appending stale or deleted records).
+ * Confirmed one-time addresses remain separate and do not count toward maxCollapsed.
+ */
+export function getVisibleCheckoutAddresses({
+  savedAddresses = [],
+  selectedSource = 'none',
+  selectedAddressId = null,
+  showAllSaved = false,
+  maxCollapsed = 3,
+}) {
+  const list = Array.isArray(savedAddresses) ? savedAddresses.filter(Boolean) : [];
+  const total = list.length;
+  const limit = Number.isInteger(maxCollapsed) && maxCollapsed >= 1 ? maxCollapsed : 3;
+  const hasOverflow = total > limit;
+
+  if (!hasOverflow) {
+    return {
+      visibleSaved: list,
+      hiddenCount: 0,
+      showToggle: false,
+      isExpanded: false,
+    };
+  }
+
+  if (showAllSaved) {
+    return {
+      visibleSaved: list,
+      hiddenCount: 0,
+      showToggle: true,
+      isExpanded: true,
+    };
+  }
+
+  const base = list.slice(0, limit);
+  const selectedRecord =
+    selectedSource === 'saved' && selectedAddressId
+      ? list.find((entry) => entry.id === selectedAddressId) || null
+      : null;
+
+  const visibleSaved =
+    selectedRecord && !base.some((entry) => entry.id === selectedRecord.id)
+      ? [...list.slice(0, Math.max(0, limit - 1)), selectedRecord]
+      : base;
+
+  const hiddenCount = Math.max(0, total - visibleSaved.length);
+
+  return {
+    visibleSaved,
+    hiddenCount,
+    showToggle: hiddenCount > 0,
+    isExpanded: false,
+  };
+}

@@ -35,7 +35,8 @@ const GUEST_ID_REGEX =
 export const CartProvider = ({ children }) => {
   const [cart, setCart] = useState([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
-  const [isCartLoading, setIsCartLoading] = useState(false);
+  const [isCartLoading, setIsCartLoading] = useState(true);
+  const [hasCartLoaded, setHasCartLoaded] = useState(false);
   const [cartError, setCartError] = useState(null);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
 
@@ -97,6 +98,7 @@ export const CartProvider = ({ children }) => {
     lineCoordinatorRef.current.resetAll();
     inFlightAddKeysRef.current.clear();
     setCart([]);
+    setHasCartLoaded(false);
     setCartError(null);
     setIsSessionExpired(false);
   }, [abortActiveFetch]);
@@ -109,6 +111,7 @@ export const CartProvider = ({ children }) => {
       lineCoordinatorRef.current.resetAll();
       inFlightAddKeysRef.current.clear();
       setCart([]);
+      setHasCartLoaded(false);
       setIsCartLoading(false);
       setIsSessionExpired(true);
       setCartError(message || SESSION_EXPIRED_MESSAGE);
@@ -177,6 +180,7 @@ export const CartProvider = ({ children }) => {
 
       const normalized = normalizeCartResponseItems(res.data?.items);
       setCart(normalized);
+      setHasCartLoaded(true);
       return normalized;
     } catch (err) {
       if (
@@ -317,6 +321,9 @@ export const CartProvider = ({ children }) => {
           if (res.data?.cart?.items) {
             fetchSeqRef.current += 1;
             setCart(normalizeCartResponseItems(res.data.cart.items));
+            setHasCartLoaded(true);
+            setCartError(null);
+            setIsSessionExpired(false);
           } else {
             await fetchCart();
           }
@@ -393,6 +400,9 @@ export const CartProvider = ({ children }) => {
         ) {
           fetchSeqRef.current += 1;
           setCart(normalizeCartResponseItems(res.data.cart.items));
+          setHasCartLoaded(true);
+          setCartError(null);
+          setIsSessionExpired(false);
         }
         toast.success('Item removed from basket');
         return { ok: true };
@@ -481,6 +491,9 @@ export const CartProvider = ({ children }) => {
           ) {
             fetchSeqRef.current += 1;
             setCart(normalizeCartResponseItems(res.data.cart.items));
+            setHasCartLoaded(true);
+            setCartError(null);
+            setIsSessionExpired(false);
           }
         },
         async (err) => {
@@ -565,6 +578,9 @@ export const CartProvider = ({ children }) => {
           if (res.data?.cart?.items) {
             fetchSeqRef.current += 1;
             setCart(normalizeCartResponseItems(res.data.cart.items));
+            setHasCartLoaded(true);
+            setCartError(null);
+            setIsSessionExpired(false);
           } else {
             await fetchCart();
           }
@@ -600,6 +616,7 @@ export const CartProvider = ({ children }) => {
         cart,
         cartSummary,
         isCartLoading,
+        hasCartLoaded,
         cartError,
         isSessionExpired,
         isCartOpen,

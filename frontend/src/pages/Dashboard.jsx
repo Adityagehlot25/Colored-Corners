@@ -1,10 +1,11 @@
-import { useEffect, useState, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import Navbar from '../components/Navbar';
 import Footer from '../components/Footer';
 import CategoryPills from '../components/CategoryPills';
 import { ProductCard } from '../components/common/ProductCard';
+import { getCatalogueViewState } from '../utils/storefrontState';
 
 const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8080';
 
@@ -48,11 +49,17 @@ export default function Dashboard() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  // Data States
-  const [items, setItems] = useState([]);
-  const [loading, setLoading] = useState(true);
+  // Primary catalogue state (separates loading, success, empty, and error)
+  const [catalogueState, setCatalogueState] = useState({
+    status: 'loading', // 'loading' | 'success' | 'error'
+    items: [],
+    error: '',
+  });
+  const primaryAbortRef = useRef(null);
+  const primarySeqRef = useRef(0);
+  const inFlightPrimaryRef = useRef(false);
 
-  // Recommended Products State ("More Like These" section)
+  // Recommended Products State ("More Like These" section — completely independent)
   const [recommendedItems, setRecommendedItems] = useState([]);
   const [recommendedLoading, setRecommendedLoading] = useState(true);
 
@@ -77,53 +84,113 @@ export default function Dashboard() {
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  const fetchPrimaryCatalogue = useCallback(async (category, query, { isRetry = false } = {}) => {
+    if (isRetry && inFlightPrimaryRef.current) return;
+
+    if (primaryAbortRef.current) {
+      primaryAbortRef.current.abort();
+      primaryAbortRef.current = null;
+    }
+    const controller = new AbortController();
+    primaryAbortRef.current = controller;
+    const seq = ++primarySeqRef.current;
+    inFlightPrimaryRef.current = true;
+
+    setCatalogueState({
+      status: 'loading',
+      items: [],
+      error: '',
+    });
+
+    try {
+      let queryParams = `?category=${encodeURIComponent(category)}`;
+      if (query) {
+        queryParams += `&q=${encodeURIComponent(query)}`;
+      }
+
+      const res = await axios.get(`${backendUrl}/products${queryParams}`, {
+        signal: controller.signal,
+      });
+      if (seq !== primarySeqRef.current) return;
+
+      if (!Array.isArray(res.data)) {
+        setCatalogueState({
+          status: 'error',
+          items: [],
+          error: 'Could not load products right now. Please try again.',
+        });
+        return;
+      }
+
+      setCatalogueState({
+        status: 'success',
+        items: res.data,
+        error: '',
+      });
+    } catch (err) {
+      if (
+        axios.isCancel?.(err) ||
+        err?.code === 'ERR_CANCELED' ||
+        err?.name === 'CanceledError' ||
+        err?.name === 'AbortError' ||
+        seq !== primarySeqRef.current
+      ) {
+        return;
+      }
+      console.error('Error fetching products:', err?.message || 'Request failed');
+      setCatalogueState({
+        status: 'error',
+        items: [],
+        error: err?.response?.data?.message || 'Could not load products right now. Please try again.',
+      });
+    } finally {
+      if (primaryAbortRef.current === controller) {
+        primaryAbortRef.current = null;
+      }
+      if (seq === primarySeqRef.current) {
+        inFlightPrimaryRef.current = false;
+      }
+    }
+  }, []);
+
   // Fetcher: runs whenever activeCategory or debouncedQuery changes
   useEffect(() => {
-    let ignore = false;
-    const fetchItems = async () => {
-      setLoading(true);
-      try {
-        let queryParams = `?category=${encodeURIComponent(activeCategory)}`;
-        if (debouncedQuery) {
-          queryParams += `&q=${encodeURIComponent(debouncedQuery)}`;
-        }
-
-        const res = await axios.get(`${backendUrl}/products${queryParams}`);
-        if (!ignore) {
-          setItems(res.data);
-        }
-      } catch (err) {
-        if (!ignore) {
-          console.error('Error fetching products:', err);
-        }
-      } finally {
-        if (!ignore) {
-          setLoading(false);
-        }
-      }
-    };
-
-    fetchItems();
+    const timer = setTimeout(() => {
+      void fetchPrimaryCatalogue(activeCategory, debouncedQuery);
+    }, 0);
     return () => {
-      ignore = true;
+      clearTimeout(timer);
+      if (primaryAbortRef.current) {
+        primaryAbortRef.current.abort();
+        primaryAbortRef.current = null;
+      }
+      inFlightPrimaryRef.current = false;
     };
-  }, [debouncedQuery, activeCategory]);
+  }, [debouncedQuery, activeCategory, fetchPrimaryCatalogue]);
 
   // Fetch recommended items once on mount independently of activeCategory
   useEffect(() => {
+    const controller = new AbortController();
     let ignore = false;
     const fetchRecommended = async () => {
       setRecommendedLoading(true);
       try {
-        const res = await axios.get(`${backendUrl}/products?category=All`);
+        const res = await axios.get(`${backendUrl}/products?category=All`, {
+          signal: controller.signal,
+        });
         if (!ignore && Array.isArray(res.data) && res.data.length > 0) {
           // Shuffle once and pick 3 items so they don't reshuffle on UI interactions
           const shuffled = [...res.data].sort(() => 0.5 - Math.random());
           setRecommendedItems(shuffled.slice(0, 3));
         }
       } catch (err) {
-        if (!ignore) {
-          console.error('Error fetching recommended products:', err);
+        if (
+          !ignore &&
+          !axios.isCancel?.(err) &&
+          err?.code !== 'ERR_CANCELED' &&
+          err?.name !== 'AbortError'
+        ) {
+          console.error('Error fetching recommended products:', err?.message || 'Request failed');
         }
       } finally {
         if (!ignore) {
@@ -132,9 +199,10 @@ export default function Dashboard() {
       }
     };
 
-    fetchRecommended();
+    void fetchRecommended();
     return () => {
       ignore = true;
+      controller.abort();
     };
   }, []);
 
@@ -182,8 +250,9 @@ export default function Dashboard() {
 
   // Immediate in-memory sorting via useMemo
   const sortedItems = useMemo(() => {
-    if (!items || items.length === 0) return [];
-    const copy = [...items];
+    const list = catalogueState.items;
+    if (!list || list.length === 0) return [];
+    const copy = [...list];
 
     switch (sortBy) {
       case 'price-asc':
@@ -198,7 +267,12 @@ export default function Dashboard() {
       default:
         return copy;
     }
-  }, [items, sortBy]);
+  }, [catalogueState.items, sortBy]);
+
+  const catalogueView = getCatalogueViewState({
+    status: catalogueState.status,
+    items: sortedItems,
+  });
 
   const currentSortOption = SORT_OPTIONS.find((opt) => opt.value === sortBy);
 
@@ -317,9 +391,12 @@ export default function Dashboard() {
 
         {/* --- 3. MAIN PRODUCT GRID SECTION (F1.2) --- */}
         <div className="mt-[47px] max-w-[1060px] w-full mx-auto">
-          {loading ? (
+          {catalogueView.isLoading ? (
             // Loading Skeletons matching 3-column layout in warm palette
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center">
+            <div
+              data-testid="catalogue-loading"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center"
+            >
               {[...Array(6)].map((_, index) => (
                 <div
                   key={index}
@@ -332,16 +409,44 @@ export default function Dashboard() {
                 </div>
               ))}
             </div>
-          ) : sortedItems.length === 0 ? (
-            // No Results State
-            <div className="w-full text-center py-20 bg-white/60 rounded-2xl border border-[#DBD0BC]">
+          ) : catalogueView.isError ? (
+            // Error State (never disguised as empty or showing previous category items)
+            <div
+              role="alert"
+              data-testid="catalogue-error"
+              className="w-full text-center py-14 px-6 bg-[#FCECE9]/65 rounded-2xl border border-[#E8BEB7] space-y-4"
+            >
+              <h3 className="text-xl font-semibold text-[#9A3424]">Unable to load products</h3>
+              <p className="text-sm text-[#5C5140] max-w-md mx-auto">
+                {catalogueState.error || 'Could not load products right now. Please try again.'}
+              </p>
+              <button
+                type="button"
+                disabled={catalogueView.isLoading}
+                onClick={() =>
+                  void fetchPrimaryCatalogue(activeCategory, debouncedQuery, { isRetry: true })
+                }
+                className="px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                Retry
+              </button>
+            </div>
+          ) : catalogueView.isEmpty ? (
+            // Genuine Empty Success State
+            <div
+              data-testid="catalogue-empty"
+              className="w-full text-center py-20 bg-white/60 rounded-2xl border border-[#DBD0BC]"
+            >
               <span className="text-4xl mb-4 block">🔍</span>
               <h3 className="text-xl font-bold mb-2 text-[#222222]">No products found</h3>
               <p className="text-[#5C5140]/70">We couldn't find any products in this category.</p>
             </div>
           ) : (
             // 3-column Grid (64px horizontal gap, 80px vertical gap)
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center">
+            <div
+              data-testid="catalogue-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-[64px] gap-y-[80px] justify-items-center"
+            >
               {sortedItems.map((item) => (
                 <ProductCard
                   key={item.id || item._id}

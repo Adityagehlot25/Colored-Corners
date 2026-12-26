@@ -10,12 +10,21 @@ import toast from 'react-hot-toast';
 import {
   FIXED_SHIPPING_PAISE,
   buildCheckoutQuoteFromCart,
+  formatOrderItemDisplayFrontend,
   formatPaiseToInr,
   formatVariantLabel,
   priceToPaise,
   sanitizeShippingAddressInput,
   validateShippingAddressForm,
 } from '../utils/cartHelpers';
+import {
+  MAX_PENDING_VERIFICATION_POLLS,
+  getActiveOrderActions,
+  getCheckoutSurface,
+  getHoldCountdownLabel,
+  mergeActiveOrderUpdate,
+  shouldPollPendingVerification,
+} from '../utils/checkoutState';
 import {
   classifyAddressApiError,
   createSavedAddress,
@@ -106,12 +115,24 @@ function CheckoutAddressSummaryBlock({ shippingAddress, heading = null }) {
 }
 
 function CheckoutSessionView({ onSessionExpired }) {
-  const { cart, fetchCart } = useCart();
+  const {
+    cart,
+    fetchCart,
+    isCartLoading = false,
+    hasCartLoaded = true,
+    cartError = null,
+    isSessionExpired = false,
+  } = useCart();
   const navigate = useNavigate();
 
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const [isVerifyingBeforePay, setIsVerifyingBeforePay] = useState(false);
+  const [isSyncingStatus, setIsSyncingStatus] = useState(false);
+  const [isRetryingActiveLookup, setIsRetryingActiveLookup] = useState(false);
   const [activeOrder, setActiveOrder] = useState(null);
+  const [activeOrderStatus, setActiveOrderStatus] = useState('checking'); // 'checking' | 'error' | 'none' | 'active'
+  const [activeOrderError, setActiveOrderError] = useState('');
+  const [snapshotState, setSnapshotState] = useState('idle'); // 'idle' | 'loading' | 'ready' | 'unavailable'
   const [statusNotice, setStatusNotice] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -146,20 +167,42 @@ function CheckoutSessionView({ onSessionExpired }) {
 
   const inFlightSubmitRef = useRef(false);
   const inFlightAddressSaveRef = useRef(false);
+  const inFlightActiveLookupRef = useRef(false);
+  const inFlightSyncRef = useRef(false);
   const hasUserInteractedRef = useRef(false);
   const isMountedRef = useRef(true);
   const idempotencyStateRef = useRef({ signature: null, key: null });
   const previousSelectionRef = useRef(null);
+  const activeOrderRef = useRef(null);
+  const activeOrderStatusRef = useRef('checking');
+  const activeOrderVersionRef = useRef(0);
+  const pollCountsRef = useRef({});
 
   const addressLoadAbortRef = useRef(null);
   const addressSaveAbortRef = useRef(null);
   const activeOrderAbortRef = useRef(null);
   const orderStatusAbortRef = useRef(null);
+  const snapshotAbortRef = useRef(null);
   const checkoutAbortRef = useRef(null);
   const addressLoadSeqRef = useRef(0);
   const addressSaveSeqRef = useRef(0);
+  const activeOrderSeqRef = useRef(0);
+  const orderStatusSeqRef = useRef(0);
+  const snapshotSeqRef = useRef(0);
   const pollTimerRef = useRef(null);
   const firstInputRef = useRef(null);
+
+  const commitActiveOrder = useCallback((updater) => {
+    const next = typeof updater === 'function' ? updater(activeOrderRef.current) : updater;
+    activeOrderRef.current = next;
+    setActiveOrder(next);
+    return next;
+  }, []);
+
+  const commitActiveOrderStatus = useCallback((nextStatus) => {
+    activeOrderStatusRef.current = nextStatus;
+    setActiveOrderStatus(nextStatus);
+  }, []);
 
   const abortRef = (refObj) => {
     if (refObj.current) {
@@ -174,10 +217,13 @@ function CheckoutSessionView({ onSessionExpired }) {
       isMountedRef.current = false;
       inFlightSubmitRef.current = false;
       inFlightAddressSaveRef.current = false;
+      inFlightActiveLookupRef.current = false;
+      inFlightSyncRef.current = false;
       abortRef(addressLoadAbortRef);
       abortRef(addressSaveAbortRef);
       abortRef(activeOrderAbortRef);
       abortRef(orderStatusAbortRef);
+      abortRef(snapshotAbortRef);
       abortRef(checkoutAbortRef);
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
@@ -286,9 +332,14 @@ function CheckoutSessionView({ onSessionExpired }) {
     async (orderId) => {
       const authContext = captureAuthRequestContext();
       if (!authContext.token || !orderId) return;
-      abortRef(orderStatusAbortRef);
+
+      abortRef(snapshotAbortRef);
       const controller = new AbortController();
-      orderStatusAbortRef.current = controller;
+      snapshotAbortRef.current = controller;
+      const seq = ++snapshotSeqRef.current;
+      const startVersion = activeOrderVersionRef.current;
+
+      setSnapshotState('loading');
       try {
         const res = await axios.get(
           `${backendUrl}/payments/orders/${encodeURIComponent(orderId)}/status`,
@@ -297,54 +348,141 @@ function CheckoutSessionView({ onSessionExpired }) {
             signal: controller.signal,
           }
         );
-        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
+        if (
+          !isMountedRef.current ||
+          seq !== snapshotSeqRef.current ||
+          !isAuthContextCurrent(authContext)
+        ) {
+          return;
+        }
+        const current = activeOrderRef.current;
+        if (!current || current.orderId !== orderId) {
+          return;
+        }
         if (res.data?.shippingAddress) {
-          setActiveOrder((prev) =>
+          commitActiveOrder((prev) =>
             prev && prev.orderId === orderId
-              ? { ...prev, shippingAddress: res.data.shippingAddress }
+              ? {
+                  ...prev,
+                  shippingAddress: prev.shippingAddress || res.data.shippingAddress,
+                  items: Array.isArray(prev.items) ? prev.items : res.data.items,
+                }
               : prev
           );
+          setSnapshotState('ready');
+        } else if (startVersion === activeOrderVersionRef.current && !current.shippingAddress) {
+          setSnapshotState('unavailable');
         }
       } catch (err) {
-        if (isCanceledError(err) || !isMountedRef.current) return;
-        handleCheckoutUnauthorized(err, authContext);
+        if (isCanceledError(err) || !isMountedRef.current || seq !== snapshotSeqRef.current) return;
+        const authOutcome = handleCheckoutUnauthorized(err, authContext);
+        if (authOutcome.expired || authOutcome.stale) return;
+        const current = activeOrderRef.current;
+        if (current && current.orderId === orderId && !current.shippingAddress) {
+          setSnapshotState('unavailable');
+        }
       } finally {
-        if (orderStatusAbortRef.current === controller) {
-          orderStatusAbortRef.current = null;
+        if (snapshotAbortRef.current === controller) {
+          snapshotAbortRef.current = null;
         }
       }
     },
-    [handleCheckoutUnauthorized]
+    [commitActiveOrder, handleCheckoutUnauthorized]
   );
 
-  const loadActiveCheckout = useCallback(async () => {
-    const authContext = captureAuthRequestContext();
-    if (!authContext.token) return null;
-    abortRef(activeOrderAbortRef);
-    const controller = new AbortController();
-    activeOrderAbortRef.current = controller;
-    try {
-      const res = await axios.get(`${backendUrl}/payments/checkout/active`, {
-        headers: { Authorization: `Bearer ${authContext.token}` },
-        signal: controller.signal,
-      });
-      if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
-      const found = res.data?.activeOrder || null;
-      setActiveOrder(found);
-      if (found && !found.shippingAddress && found.orderId) {
-        void hydrateOrderSnapshotAddress(found.orderId);
+  const loadActiveCheckout = useCallback(
+    async ({ isRetry = false } = {}) => {
+      if (isRetry && inFlightActiveLookupRef.current) return null;
+      const authContext = captureAuthRequestContext();
+      if (!authContext.token) return null;
+
+      abortRef(activeOrderAbortRef);
+      const controller = new AbortController();
+      activeOrderAbortRef.current = controller;
+      const seq = ++activeOrderSeqRef.current;
+      const startVersion = activeOrderVersionRef.current;
+      inFlightActiveLookupRef.current = true;
+
+      if (isRetry) {
+        setIsRetryingActiveLookup(true);
+        setActiveOrderError('');
+      } else if (activeOrderStatusRef.current !== 'active') {
+        commitActiveOrderStatus('checking');
+        setActiveOrderError('');
       }
-      return found;
-    } catch (err) {
-      if (isCanceledError(err) || !isMountedRef.current) return null;
-      handleCheckoutUnauthorized(err, authContext);
-      return null;
-    } finally {
-      if (activeOrderAbortRef.current === controller) {
-        activeOrderAbortRef.current = null;
+
+      try {
+        const res = await axios.get(`${backendUrl}/payments/checkout/active`, {
+          headers: { Authorization: `Bearer ${authContext.token}` },
+          signal: controller.signal,
+        });
+        if (
+          !isMountedRef.current ||
+          seq !== activeOrderSeqRef.current ||
+          startVersion !== activeOrderVersionRef.current ||
+          !isAuthContextCurrent(authContext)
+        ) {
+          return null;
+        }
+        const found = res.data?.activeOrder || null;
+        if (found) {
+          const merged = commitActiveOrder((prev) => mergeActiveOrderUpdate(prev, found));
+          commitActiveOrderStatus('active');
+          setActiveOrderError('');
+          if (merged?.shippingAddress) {
+            abortRef(snapshotAbortRef);
+            setSnapshotState('ready');
+          } else if (merged?.orderId) {
+            setSnapshotState('loading');
+            void hydrateOrderSnapshotAddress(merged.orderId);
+          } else {
+            setSnapshotState('unavailable');
+          }
+          return merged;
+        }
+
+        // Only clear when no active order was created/updated after this request started
+        abortRef(snapshotAbortRef);
+        commitActiveOrder(null);
+        setSnapshotState('idle');
+        commitActiveOrderStatus('none');
+        setActiveOrderError('');
+        return null;
+      } catch (err) {
+        if (isCanceledError(err) || !isMountedRef.current || seq !== activeOrderSeqRef.current) {
+          return null;
+        }
+        const authOutcome = handleCheckoutUnauthorized(err, authContext);
+        if (authOutcome.expired || authOutcome.stale) return null;
+        if (startVersion !== activeOrderVersionRef.current || !isAuthContextCurrent(authContext)) {
+          return null;
+        }
+
+        // A failed refresh MUST retain an already-known active order
+        if (activeOrderStatusRef.current === 'active' && activeOrderRef.current) {
+          return activeOrderRef.current;
+        }
+
+        commitActiveOrderStatus('error');
+        setActiveOrderError(
+          err?.response?.data?.message ||
+            'Could not verify whether you have an active pending order right now.'
+        );
+        return null;
+      } finally {
+        if (activeOrderAbortRef.current === controller) {
+          activeOrderAbortRef.current = null;
+        }
+        if (seq === activeOrderSeqRef.current) {
+          inFlightActiveLookupRef.current = false;
+          if (isMountedRef.current) {
+            setIsRetryingActiveLookup(false);
+          }
+        }
       }
-    }
-  }, [handleCheckoutUnauthorized, hydrateOrderSnapshotAddress]);
+    },
+    [commitActiveOrder, commitActiveOrderStatus, handleCheckoutUnauthorized, hydrateOrderSnapshotAddress]
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -366,12 +504,16 @@ function CheckoutSessionView({ onSessionExpired }) {
 
   const syncOrderStatus = useCallback(
     async (orderId, { navigateOnFinal = true } = {}) => {
+      if (!orderId || inFlightSyncRef.current) return null;
       const authContext = captureAuthRequestContext();
-      if (!authContext.token || !orderId) return null;
+      if (!authContext.token) return null;
 
       abortRef(orderStatusAbortRef);
       const controller = new AbortController();
       orderStatusAbortRef.current = controller;
+      const seq = ++orderStatusSeqRef.current;
+      inFlightSyncRef.current = true;
+      setIsSyncingStatus(true);
 
       try {
         const res = await axios.get(
@@ -381,10 +523,19 @@ function CheckoutSessionView({ onSessionExpired }) {
             signal: controller.signal,
           }
         );
-        if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return null;
+        if (
+          !isMountedRef.current ||
+          seq !== orderStatusSeqRef.current ||
+          !isAuthContextCurrent(authContext)
+        ) {
+          return null;
+        }
         const orderData = res.data;
+        activeOrderVersionRef.current += 1;
+        abortRef(activeOrderAbortRef);
 
         if (orderData.paymentState === 'FINALIZED' || orderData.status === 'PAID') {
+          abortRef(snapshotAbortRef);
           await fetchCart();
           if (navigateOnFinal && isMountedRef.current && isAuthContextCurrent(authContext)) {
             navigate(`/order-success?orderId=${encodeURIComponent(orderData.orderId)}`, {
@@ -395,6 +546,7 @@ function CheckoutSessionView({ onSessionExpired }) {
         }
 
         if (orderData.paymentState === 'MANUAL_RESOLUTION_REQUIRED') {
+          abortRef(snapshotAbortRef);
           navigate(
             `/order-failed?orderId=${encodeURIComponent(orderData.orderId)}&reason=manual_resolution`,
             {
@@ -410,7 +562,10 @@ function CheckoutSessionView({ onSessionExpired }) {
         }
 
         if (orderData.paymentState === 'EXPIRED') {
-          setActiveOrder(null);
+          abortRef(snapshotAbortRef);
+          commitActiveOrder(null);
+          commitActiveOrderStatus('none');
+          setSnapshotState('idle');
           setStatusNotice({
             kind: 'expired',
             title: 'Checkout reservation expired',
@@ -419,65 +574,141 @@ function CheckoutSessionView({ onSessionExpired }) {
             orderId: orderData.orderId,
           });
           await fetchCart();
+          // Ensure a valid fresh address selection or form is ready without submitting
+          if (isMountedRef.current && isAuthContextCurrent(authContext)) {
+            setAddressView((prevView) => {
+              if (prevView === 'loading') return prevView;
+              if (addressLoadState === 'ready' && savedAddresses.length > 0) {
+                return 'summary';
+              }
+              return 'form';
+            });
+            if (addressLoadState === 'ready' && savedAddresses.length > 0) {
+              setSelectedSource((prevSource) => {
+                if (prevSource === 'one_time' && confirmedOneTimeAddress) return 'one_time';
+                return 'saved';
+              });
+              setSelectedAddress((prevSel) => {
+                if (prevSel && savedAddresses.some((entry) => entry.id === prevSel.id)) {
+                  return savedAddresses.find((entry) => entry.id === prevSel.id) || savedAddresses[0];
+                }
+                return savedAddresses[0];
+              });
+            }
+          }
           return orderData;
         }
 
-        setActiveOrder(orderData);
+        const merged = commitActiveOrder((prev) => mergeActiveOrderUpdate(prev, orderData));
+        commitActiveOrderStatus('active');
+        if (merged?.shippingAddress) {
+          setSnapshotState('ready');
+        } else if (merged?.orderId) {
+          setSnapshotState((prev) => (prev === 'loading' ? 'loading' : 'unavailable'));
+        }
+
         if (
           orderData.paymentState === 'AUTHORIZED' ||
           orderData.paymentState === 'CAPTURED_PENDING_FINALIZATION'
         ) {
-          setStatusNotice({
-            kind: 'pending_verification',
-            title: 'Payment verification pending',
-            message:
-              'Payment authorization/capture is awaiting final confirmation. Refresh status shortly before starting another checkout.',
-            orderId: orderData.orderId,
-          });
+          setStatusNotice((prev) =>
+            prev?.kind === 'pending_verification' && prev?.orderId === orderData.orderId
+              ? prev
+              : {
+                  kind: 'pending_verification',
+                  title: 'Payment verification pending',
+                  message:
+                    'Payment authorization/capture is awaiting final confirmation. Refresh status shortly before starting another checkout.',
+                  orderId: orderData.orderId,
+                }
+          );
         }
-        return orderData;
+        return merged;
       } catch (err) {
-        if (isCanceledError(err) || !isMountedRef.current) return null;
+        if (isCanceledError(err) || !isMountedRef.current || seq !== orderStatusSeqRef.current) {
+          return null;
+        }
         handleCheckoutUnauthorized(err, authContext);
         return null;
       } finally {
         if (orderStatusAbortRef.current === controller) {
           orderStatusAbortRef.current = null;
         }
+        if (seq === orderStatusSeqRef.current) {
+          inFlightSyncRef.current = false;
+          if (isMountedRef.current) {
+            setIsSyncingStatus(false);
+          }
+        }
       }
     },
-    [fetchCart, handleCheckoutUnauthorized, navigate]
+    [
+      addressLoadState,
+      commitActiveOrder,
+      commitActiveOrderStatus,
+      confirmedOneTimeAddress,
+      fetchCart,
+      handleCheckoutUnauthorized,
+      navigate,
+      savedAddresses,
+    ]
   );
 
+  // Derive primitive keys so replacing statusNotice with an identical-state object
+  // never resets or infinitely restarts the bounded per-order polling loop.
+  const pendingPollOrderId =
+    statusNotice?.kind === 'pending_verification' && statusNotice?.orderId
+      ? statusNotice.orderId
+      : null;
+
   useEffect(() => {
-    if (statusNotice?.kind !== 'pending_verification' || !statusNotice?.orderId) {
+    if (!pendingPollOrderId) {
       return undefined;
     }
-    let polls = 0;
-    const targetOrderId = statusNotice.orderId;
-    pollTimerRef.current = setInterval(async () => {
-      polls += 1;
-      const updated = await syncOrderStatus(targetOrderId);
+    const existingCount = pollCountsRef.current[pendingPollOrderId] || 0;
+    if (
+      !shouldPollPendingVerification({
+        orderId: pendingPollOrderId,
+        noticeKind: 'pending_verification',
+        pollCount: existingCount,
+        maxPolls: MAX_PENDING_VERIFICATION_POLLS,
+      })
+    ) {
+      return undefined;
+    }
+
+    const timer = setInterval(async () => {
+      const currentCount = pollCountsRef.current[pendingPollOrderId] || 0;
+      if (currentCount >= MAX_PENDING_VERIFICATION_POLLS) {
+        clearInterval(timer);
+        if (pollTimerRef.current === timer) pollTimerRef.current = null;
+        return;
+      }
+      if (inFlightSyncRef.current) {
+        return;
+      }
+      pollCountsRef.current[pendingPollOrderId] = currentCount + 1;
+      const updated = await syncOrderStatus(pendingPollOrderId);
       if (
-        polls >= 5 ||
+        pollCountsRef.current[pendingPollOrderId] >= MAX_PENDING_VERIFICATION_POLLS ||
         !updated ||
         updated.paymentState === 'FINALIZED' ||
         updated.paymentState === 'MANUAL_RESOLUTION_REQUIRED' ||
         updated.paymentState === 'EXPIRED'
       ) {
-        if (pollTimerRef.current) {
-          clearInterval(pollTimerRef.current);
-          pollTimerRef.current = null;
-        }
+        clearInterval(timer);
+        if (pollTimerRef.current === timer) pollTimerRef.current = null;
       }
     }, 3000);
+    pollTimerRef.current = timer;
+
     return () => {
-      if (pollTimerRef.current) {
-        clearInterval(pollTimerRef.current);
+      clearInterval(timer);
+      if (pollTimerRef.current === timer) {
         pollTimerRef.current = null;
       }
     };
-  }, [statusNotice, syncOrderStatus]);
+  }, [pendingPollOrderId, syncOrderStatus]);
 
   const quoteSummary = useMemo(
     () => buildCheckoutQuoteFromCart(cart, FIXED_SHIPPING_PAISE),
@@ -585,10 +816,35 @@ function CheckoutSessionView({ onSessionExpired }) {
   const restorePreviousSelection = () => {
     const prev = previousSelectionRef.current;
     previousSelectionRef.current = null;
-    if (prev && (prev.selectedAddress || prev.confirmedOneTimeAddress)) {
-      setAddressView(prev.addressView === 'form' ? 'summary' : prev.addressView);
-      setSelectedSource(prev.selectedSource);
-      setSelectedAddress(prev.selectedAddress);
+    if (prev?.selectedSource === 'saved' && prev.selectedAddress) {
+      const stillExists = savedAddresses.find((entry) => entry.id === prev.selectedAddress.id);
+      if (stillExists) {
+        setAddressView('summary');
+        setSelectedSource('saved');
+        setSelectedAddress(stillExists);
+        setConfirmedOneTimeAddress(prev.confirmedOneTimeAddress || null);
+      } else if (prev.confirmedOneTimeAddress) {
+        setAddressView('summary');
+        setSelectedSource('one_time');
+        setSelectedAddress(null);
+        setConfirmedOneTimeAddress(prev.confirmedOneTimeAddress);
+      } else if (savedAddresses.length > 0) {
+        setAddressView('summary');
+        setSelectedSource('saved');
+        setSelectedAddress(savedAddresses[0]);
+        setConfirmedOneTimeAddress(null);
+      } else {
+        setAddressView('form');
+        setFormPurpose(addressLoadState === 'error' ? 'new_unavailable' : 'new_empty');
+        setSelectedSource('none');
+        setSelectedAddress(null);
+        setConfirmedOneTimeAddress(null);
+        setSaveToBookDraft(false);
+      }
+    } else if (prev?.selectedSource === 'one_time' && prev.confirmedOneTimeAddress) {
+      setAddressView('summary');
+      setSelectedSource('one_time');
+      setSelectedAddress(null);
       setConfirmedOneTimeAddress(prev.confirmedOneTimeAddress);
     } else if (savedAddresses.length > 0) {
       setAddressView('summary');
@@ -1070,8 +1326,13 @@ function CheckoutSessionView({ onSessionExpired }) {
       return;
     }
 
-    if (activeOrder) {
-      toast.error('Please resume or refresh your active pending checkout above.');
+    if (activeOrderStatusRef.current !== 'none' || activeOrderRef.current) {
+      toast.error('Please resume or refresh your active pending checkout.');
+      return;
+    }
+
+    if (isCartLoading || !hasCartLoaded || cartError) {
+      toast.error('Please wait until your basket is confirmed before paying.');
       return;
     }
 
@@ -1081,6 +1342,11 @@ function CheckoutSessionView({ onSessionExpired }) {
 
     if (quoteSummary.hasUnavailableItems) {
       toast.error('Please remove unavailable items from your basket first.');
+      return;
+    }
+
+    if (addressConflict) {
+      toast.error('Please resolve the delivery address notice before paying.');
       return;
     }
 
@@ -1190,6 +1456,8 @@ function CheckoutSessionView({ onSessionExpired }) {
       if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
 
       if (orderResponseData.alreadyFinalized || orderResponseData.paymentState === 'FINALIZED') {
+        activeOrderVersionRef.current += 1;
+        abortRef(activeOrderAbortRef);
         await fetchCart();
         if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
         navigate(`/order-success?orderId=${encodeURIComponent(orderResponseData.orderId)}`, {
@@ -1198,11 +1466,19 @@ function CheckoutSessionView({ onSessionExpired }) {
         return;
       }
 
-      setActiveOrder(orderResponseData);
-      if (!orderResponseData.shippingAddress && orderResponseData.orderId) {
-        void hydrateOrderSnapshotAddress(orderResponseData.orderId);
+      activeOrderVersionRef.current += 1;
+      abortRef(activeOrderAbortRef);
+      const merged = commitActiveOrder((prev) => mergeActiveOrderUpdate(prev, orderResponseData));
+      commitActiveOrderStatus('active');
+      if (merged?.shippingAddress) {
+        setSnapshotState('ready');
+      } else if (merged?.orderId) {
+        setSnapshotState('loading');
+        void hydrateOrderSnapshotAddress(merged.orderId);
+      } else {
+        setSnapshotState('unavailable');
       }
-      openRazorpayCheckout(orderResponseData, authContext);
+      openRazorpayCheckout(merged || orderResponseData, authContext);
     } catch (checkoutError) {
       if (isCanceledError(checkoutError) || !isMountedRef.current) return;
       const authOutcome = handleCheckoutUnauthorized(checkoutError, authContext);
@@ -1252,7 +1528,8 @@ function CheckoutSessionView({ onSessionExpired }) {
   };
 
   const handleRecoverActiveOrder = async () => {
-    if (!activeOrder?.orderId || inFlightSubmitRef.current) return;
+    const targetOrder = activeOrderRef.current || activeOrder;
+    if (!targetOrder?.orderId || inFlightSubmitRef.current) return;
     const authContext = captureAuthRequestContext();
     if (!authContext.token) return;
 
@@ -1260,13 +1537,16 @@ function CheckoutSessionView({ onSessionExpired }) {
     setIsProcessingPayment(true);
     try {
       const res = await axios.post(
-        `${backendUrl}/payments/checkout/${encodeURIComponent(activeOrder.orderId)}/recover`,
+        `${backendUrl}/payments/checkout/${encodeURIComponent(targetOrder.orderId)}/recover`,
         {},
         { headers: { Authorization: `Bearer ${authContext.token}` } }
       );
       if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
       const data = res.data;
+      activeOrderVersionRef.current += 1;
+      abortRef(activeOrderAbortRef);
       if (data.alreadyFinalized || data.paymentState === 'FINALIZED') {
+        abortRef(snapshotAbortRef);
         await fetchCart();
         if (!isMountedRef.current || !isAuthContextCurrent(authContext)) return;
         navigate(`/order-success?orderId=${encodeURIComponent(data.orderId)}`, {
@@ -1274,16 +1554,19 @@ function CheckoutSessionView({ onSessionExpired }) {
         });
         return;
       }
-      setActiveOrder((prev) => ({
-        ...data,
-        shippingAddress: data.shippingAddress || prev?.shippingAddress || null,
-      }));
-      if (!data.shippingAddress && data.orderId) {
-        void hydrateOrderSnapshotAddress(data.orderId);
+      const merged = commitActiveOrder((prev) => mergeActiveOrderUpdate(prev, data));
+      commitActiveOrderStatus('active');
+      if (merged?.shippingAddress) {
+        setSnapshotState('ready');
+      } else if (merged?.orderId) {
+        setSnapshotState('loading');
+        void hydrateOrderSnapshotAddress(merged.orderId);
+      } else {
+        setSnapshotState('unavailable');
       }
       setStatusNotice(null);
       if (data.rzpOrderId && data.paymentState === 'AWAITING_PAYMENT') {
-        openRazorpayCheckout(data, authContext);
+        openRazorpayCheckout(merged || data, authContext);
       } else {
         setIsProcessingPayment(false);
         inFlightSubmitRef.current = false;
@@ -1301,25 +1584,411 @@ function CheckoutSessionView({ onSessionExpired }) {
           kind: 'uncertain_provider',
           title: 'Gateway order not yet confirmed',
           message: msg,
-          orderId: activeOrder.orderId,
+          orderId: targetOrder.orderId,
         });
       }
       setIsProcessingPayment(false);
       inFlightSubmitRef.current = false;
-      await syncOrderStatus(activeOrder.orderId);
+      await syncOrderStatus(targetOrder.orderId);
     }
   };
 
   const handleResumeActivePayment = () => {
-    if (!activeOrder || !activeOrder.rzpOrderId || isProcessingPayment) return;
+    const targetOrder = activeOrderRef.current || activeOrder;
+    if (!targetOrder || !targetOrder.rzpOrderId || isProcessingPayment || inFlightSubmitRef.current) {
+      return;
+    }
     const authContext = captureAuthRequestContext();
     if (!authContext.token) return;
     inFlightSubmitRef.current = true;
     setIsProcessingPayment(true);
-    openRazorpayCheckout(activeOrder, authContext);
+    openRazorpayCheckout(targetOrder, authContext);
   };
 
-  if (cart.length === 0 && !activeOrder) {
+  const checkoutSurface = getCheckoutSurface({
+    activeOrderStatus,
+    hasActiveOrder: Boolean(activeOrder),
+    cartLength: cart.length,
+    isCartLoading,
+    hasCartLoaded,
+    cartError,
+  });
+
+  if (checkoutSurface === 'checking_active') {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex flex-col items-center justify-center text-center px-4 py-16">
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="checkout-active-loading"
+            className="max-w-md w-full rounded-2xl border border-[#E8E1D3] bg-white p-6 sm:p-8 shadow-xs space-y-3"
+          >
+            <h1 className="font-instrument text-3xl text-[#3A332B]">Checking your checkout...</h1>
+            <p className="text-sm text-[#5C5140]/85">
+              Verifying whether you have an active pending order before loading the form.
+            </p>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (checkoutSurface === 'active_lookup_error') {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex flex-col items-center justify-center text-center px-4 py-16">
+          <section
+            role="alert"
+            data-testid="checkout-active-error"
+            className="max-w-lg w-full rounded-2xl border border-[#E8BEB7] bg-white p-6 sm:p-8 shadow-xs space-y-4"
+          >
+            <h1 className="font-instrument text-3xl text-[#3A332B]">Could not check checkout status</h1>
+            <p className="text-sm text-[#5C5140] leading-relaxed">
+              {activeOrderError ||
+                'We could not verify whether you already have an active pending order. Please retry before starting a new checkout.'}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                disabled={isRetryingActiveLookup}
+                onClick={() => void loadActiveCheckout({ isRetry: true })}
+                className="px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {isRetryingActiveLookup ? 'Retrying...' : 'Retry'}
+              </button>
+              <Link
+                to="/dashboard"
+                className="px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] text-[#3A332B] text-sm font-medium hover:bg-[#FAF4E8] transition-colors"
+              >
+                Return to Store
+              </Link>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (checkoutSurface === 'active_order' && activeOrder) {
+    const actions = getActiveOrderActions(activeOrder);
+    const countdownLabel = getHoldCountdownLabel({
+      countdown: activeCountdown,
+      paymentState: activeOrder.paymentState,
+      isSyncing: isSyncingStatus,
+    });
+    const activeTotalPaise = Number.isInteger(activeOrder.amountPaise)
+      ? activeOrder.amountPaise
+      : priceToPaise(activeOrder.amount);
+    const activeSubtotalPaise = Number.isInteger(activeOrder.subtotalPaise)
+      ? activeOrder.subtotalPaise
+      : activeOrder.subtotal !== undefined && activeOrder.subtotal !== null
+        ? priceToPaise(activeOrder.subtotal)
+        : null;
+    const activeShippingPaise = Number.isInteger(activeOrder.shippingPaise)
+      ? activeOrder.shippingPaise
+      : activeOrder.shippingAmount !== undefined && activeOrder.shippingAmount !== null
+        ? priceToPaise(activeOrder.shippingAmount)
+        : null;
+    const activeItems = Array.isArray(activeOrder.items)
+      ? activeOrder.items.map(formatOrderItemDisplayFrontend)
+      : [];
+
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] font-inter flex flex-col">
+        <Navbar />
+        <main className="flex-1 w-full max-w-[920px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+            <div>
+              <h1 className="font-instrument text-3xl sm:text-4xl text-[#3A332B]">
+                Pending Checkout
+              </h1>
+              <p className="text-sm text-[#5C5140]/80 mt-1">
+                Complete, recover, or refresh this pending order before starting a new checkout.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#FAF4E8] border border-[#DBD0BC] text-xs font-medium text-[#5C5140]">
+              Razorpay Test Mode
+            </span>
+          </div>
+
+          {statusNotice && (
+            <div
+              data-testid="checkout-status-notice"
+              role={statusNotice.kind === 'pending_verification' ? 'status' : 'alert'}
+              className={`mb-6 p-4 rounded-xl border text-sm ${
+                statusNotice.kind === 'pending_verification'
+                  ? 'bg-[#FAF4E8] border-[#5C5140]/40 text-[#3A332B]'
+                  : statusNotice.kind === 'dismissed'
+                    ? 'bg-[#FAF4E8] border-[#DBD0BC] text-[#5C5140]'
+                    : 'bg-[#FDF5F3] border-[#9A3424]/40 text-[#9A3424]'
+              }`}
+            >
+              <p className="font-semibold">{statusNotice.title}</p>
+              <p className="text-xs mt-1 opacity-90">{statusNotice.message}</p>
+            </div>
+          )}
+
+          <section
+            data-testid="active-checkout-banner"
+            aria-labelledby="active-checkout-heading"
+            className="rounded-2xl bg-white border border-[#DBD0BC] shadow-xs p-5 sm:p-8 space-y-6 min-w-0"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-[#E8E1D3] pb-5">
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2
+                    id="active-checkout-heading"
+                    className="text-xs font-semibold uppercase tracking-wider text-[#5C5140]"
+                  >
+                    Active Checkout Session
+                  </h2>
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-[#FAF4E8] border border-[#DBD0BC] text-[#3A332B] font-medium">
+                    {activeOrder.paymentState}
+                  </span>
+                </div>
+                <p className="text-xs text-[#5C5140]/85 [overflow-wrap:anywhere]">
+                  Order ID: <span className="font-mono">{activeOrder.orderId}</span>
+                </p>
+                {countdownLabel && (
+                  <p
+                    data-testid="active-checkout-countdown"
+                    className="text-xs font-medium text-[#5C5140]"
+                  >
+                    {countdownLabel}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {actions.canResumePayment && (
+                  <button
+                    type="button"
+                    onClick={handleResumeActivePayment}
+                    disabled={isProcessingPayment || isSyncingStatus}
+                    className="px-4 py-2.5 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Resume Payment
+                  </button>
+                )}
+                {actions.canRecoverOrder && (
+                  <button
+                    type="button"
+                    onClick={handleRecoverActiveOrder}
+                    disabled={isProcessingPayment || isSyncingStatus}
+                    className="px-4 py-2.5 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    Recover Checkout Status
+                  </button>
+                )}
+                {actions.canRefreshStatus && (
+                  <button
+                    type="button"
+                    disabled={isSyncingStatus}
+                    onClick={() => void syncOrderStatus(activeOrder.orderId)}
+                    className="px-3.5 py-2.5 rounded-lg border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] text-xs font-medium hover:bg-[#E8E1D3] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {isSyncingStatus ? 'Refreshing...' : 'Refresh Status'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {actions.isPendingVerification && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-xl border border-[#DBD0BC] bg-[#FAF4E8] px-4 py-3 text-xs text-[#3A332B]"
+              >
+                Verification is pending for this payment. Please wait or use Refresh Status above —
+                a second payment is disabled while this check is in progress.
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 min-w-0">
+              <div className="space-y-3 min-w-0">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5C5140]">
+                  Delivery Address (Locked for This Order)
+                </h3>
+                {snapshotState === 'ready' && activeOrder.shippingAddress ? (
+                  <div
+                    data-testid="active-order-shipping-snapshot"
+                    className="rounded-xl border border-[#E8E1D3] bg-[#FAF4E8]/60 p-4"
+                  >
+                    <CheckoutAddressSummaryBlock shippingAddress={activeOrder.shippingAddress} />
+                    <p className="text-[11px] text-[#5C5140]/80 mt-2.5">
+                      Changing your saved addresses will not alter this pending order.
+                    </p>
+                  </div>
+                ) : snapshotState === 'loading' ? (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="active-order-snapshot-loading"
+                    className="rounded-xl border border-[#E8E1D3] bg-[#FAF4E8]/60 p-4 text-xs text-[#5C5140]"
+                  >
+                    Loading the delivery address stored on this pending order...
+                  </div>
+                ) : (
+                  <div
+                    role="alert"
+                    data-testid="active-order-snapshot-unavailable"
+                    className="rounded-xl border border-[#E8D2A6] bg-[#FDF5E6] p-4 space-y-2.5 text-xs text-[#6B4A00]"
+                  >
+                    <p>Could not load the saved delivery snapshot for this pending order right now.</p>
+                    <button
+                      type="button"
+                      onClick={() => void hydrateOrderSnapshotAddress(activeOrder.orderId)}
+                      className="px-3 py-1.5 rounded-lg border border-[#5C5140] bg-white text-[#3A332B] font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                    >
+                      Retry loading address
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-3 min-w-0">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#5C5140]">
+                  Order Summary (Locked for This Order)
+                </h3>
+                <div
+                  data-testid="active-order-items-summary"
+                  className="rounded-xl border border-[#E8E1D3] bg-[#FAF4E8]/40 p-4 space-y-4"
+                >
+                  {activeItems.length > 0 ? (
+                    <div className="space-y-3">
+                      {activeItems.map((line, index) => (
+                        <div key={line.id || index} className="flex justify-between gap-3 text-sm">
+                          <div className="min-w-0">
+                            <p className="font-medium text-[#3A332B] [overflow-wrap:anywhere]">
+                              {line.quantity}× {line.name}
+                            </p>
+                            {line.variantLabel && (
+                              <p className="text-xs text-[#5C5140]">{line.variantLabel}</p>
+                            )}
+                            <p className="text-[11px] text-[#5C5140]/75">
+                              {line.unitPriceFormatted} each
+                            </p>
+                          </div>
+                          <span className="font-semibold text-[#3A332B] shrink-0">
+                            {line.lineSubtotalFormatted}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[#5C5140]/85">
+                      Item line details are unavailable for this snapshot. Total payable below is
+                      from the stored pending order.
+                    </p>
+                  )}
+
+                  <div className="border-t border-[#E8E1D3] pt-3 space-y-1.5 text-sm">
+                    {activeSubtotalPaise !== null && (
+                      <div className="flex justify-between text-[#5C5140]">
+                        <span>Subtotal</span>
+                        <span className="font-medium text-[#3A332B]">
+                          {formatPaiseToInr(activeSubtotalPaise)}
+                        </span>
+                      </div>
+                    )}
+                    {activeShippingPaise !== null && (
+                      <div className="flex justify-between text-[#5C5140]">
+                        <span>Shipping</span>
+                        <span className="font-medium text-[#3A332B]">
+                          {formatPaiseToInr(activeShippingPaise)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between items-center border-t border-[#E8E1D3] pt-2.5 text-base">
+                      <span className="font-semibold text-[#3A332B]">Total Payable</span>
+                      <span
+                        data-testid="active-order-total"
+                        className="font-instrument text-2xl font-bold text-[#3A332B]"
+                      >
+                        {formatPaiseToInr(activeTotalPaise)}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (checkoutSurface === 'cart_loading') {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex flex-col items-center justify-center text-center px-4 py-16">
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="checkout-cart-loading"
+            className="max-w-md w-full rounded-2xl border border-[#E8E1D3] bg-white p-6 sm:p-8 shadow-xs space-y-3"
+          >
+            <h1 className="font-instrument text-3xl text-[#3A332B]">Loading your basket...</h1>
+            <p className="text-sm text-[#5C5140]/85">Please wait while we confirm your items.</p>
+          </div>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (checkoutSurface === 'cart_error') {
+    return (
+      <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
+        <Navbar />
+        <main className="flex-1 flex flex-col items-center justify-center text-center px-4 py-16">
+          <section
+            role="alert"
+            data-testid="checkout-cart-error"
+            className="max-w-lg w-full rounded-2xl border border-[#E8BEB7] bg-white p-6 sm:p-8 shadow-xs space-y-4"
+          >
+            <h1 className="font-instrument text-3xl text-[#3A332B]">Could not load your basket</h1>
+            <p className="text-sm text-[#5C5140] leading-relaxed">{cartError}</p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {isSessionExpired ? (
+                <Link
+                  to="/signin?redirect=%2Fcheckout"
+                  className="px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] text-sm font-medium hover:bg-[#3A332B] transition-colors"
+                >
+                  Sign in again
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isCartLoading}
+                  onClick={() => void fetchCart()}
+                  className="px-5 py-2.5 rounded-[10px] bg-[#5C5140] text-[#FFF9EE] text-sm font-medium hover:bg-[#3A332B] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isCartLoading ? 'Retrying...' : 'Retry'}
+                </button>
+              )}
+              <Link
+                to="/dashboard"
+                className="px-5 py-2.5 rounded-[10px] border border-[#DBD0BC] text-[#3A332B] text-sm font-medium hover:bg-[#FAF4E8] transition-colors"
+              >
+                Return to Store
+              </Link>
+            </div>
+          </section>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (checkoutSurface === 'empty_basket') {
     return (
       <div className="min-h-screen bg-[#FFF9EE] text-[#3A332B] flex flex-col font-inter">
         <Navbar />
@@ -1347,10 +2016,11 @@ function CheckoutSessionView({ onSessionExpired }) {
   const showExplicitFormButton =
     formPurpose === 'new_other' || formPurpose === 'edit_saved' || isSavingOptIn;
   const controlsDisabled = isProcessingPayment || isVerifyingBeforePay || isSavingAddress;
+  const isBasketUnconfirmed = isCartLoading || !hasCartLoaded || Boolean(cartError);
 
   const payDisabled =
-    Boolean(activeOrder) ||
     controlsDisabled ||
+    isBasketUnconfirmed ||
     !effectiveDelivery.ready ||
     quoteSummary.hasUnavailableItems ||
     cart.length === 0 ||
@@ -1372,7 +2042,7 @@ function CheckoutSessionView({ onSessionExpired }) {
           </span>
         </div>
 
-        {/* Status / Error / Pending Notice Banner */}
+        {/* Status / Error Notice Banner (Fresh Checkout only; active orders render separately) */}
         {statusNotice && (
           <div
             data-testid="checkout-status-notice"
@@ -1399,91 +2069,6 @@ function CheckoutSessionView({ onSessionExpired }) {
                 </button>
               )}
             </div>
-          </div>
-        )}
-
-        {/* Active Pending Checkout Recovery / Resume Card */}
-        {activeOrder && (
-          <div
-            data-testid="active-checkout-banner"
-            className="mb-6 p-4 sm:p-5 rounded-xl bg-white border border-[#DBD0BC] shadow-xs space-y-4"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-[#5C5140]">
-                    Active Checkout Session
-                  </span>
-                  <span className="text-xs px-2 py-0.5 rounded-full bg-[#FAF4E8] border border-[#DBD0BC] text-[#3A332B] font-medium">
-                    {activeOrder.paymentState}
-                  </span>
-                  {activeCountdown && (
-                    <span className="text-xs font-medium text-[#5C5140]">
-                      {activeCountdown.expired
-                        ? 'Hold elapsed — refreshing...'
-                        : `Hold expires in ${activeCountdown.formatted}`}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-[#5C5140]/80 mt-1 [overflow-wrap:anywhere]">
-                  Order ID: <span className="font-mono">{activeOrder.orderId}</span> · Total:{' '}
-                  <strong className="text-[#3A332B]">
-                    {formatPaiseToInr(activeOrder.amountPaise ?? priceToPaise(activeOrder.amount))}
-                  </strong>
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                {activeOrder.paymentState === 'AWAITING_PAYMENT' && activeOrder.rzpOrderId && (
-                  <button
-                    type="button"
-                    onClick={handleResumeActivePayment}
-                    disabled={isProcessingPayment}
-                    className="px-4 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer disabled:opacity-50"
-                  >
-                    Resume Payment
-                  </button>
-                )}
-                {(activeOrder.paymentState === 'PROVIDER_ORDER_UNCERTAIN' ||
-                  activeOrder.paymentState === 'INITIATED') && (
-                  <button
-                    type="button"
-                    onClick={handleRecoverActiveOrder}
-                    disabled={isProcessingPayment}
-                    className="px-4 py-2 rounded-lg bg-[#5C5140] text-[#FFF9EE] text-xs font-medium hover:bg-[#3A332B] cursor-pointer disabled:opacity-50"
-                  >
-                    Recover Checkout Status
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void syncOrderStatus(activeOrder.orderId)}
-                  className="px-3.5 py-2 rounded-lg border border-[#DBD0BC] bg-[#FAF4E8] text-[#3A332B] text-xs font-medium hover:bg-[#E8E1D3] cursor-pointer"
-                >
-                  Refresh Status
-                </button>
-              </div>
-            </div>
-
-            {activeOrder.shippingAddress ? (
-              <div
-                data-testid="active-order-shipping-snapshot"
-                className="rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 p-3.5"
-              >
-                <CheckoutAddressSummaryBlock
-                  heading="Confirmed Delivery Address for This Pending Order"
-                  shippingAddress={activeOrder.shippingAddress}
-                />
-                <p className="text-[11px] text-[#5C5140]/80 mt-2">
-                  Changing your saved addresses will not alter this pending order. Resume or refresh
-                  this order to continue.
-                </p>
-              </div>
-            ) : (
-              <p className="text-xs text-[#5C5140]/80 rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 p-3">
-                Loading the delivery address stored on this pending order...
-              </p>
-            )}
           </div>
         )}
 
@@ -1553,14 +2138,30 @@ function CheckoutSessionView({ onSessionExpired }) {
                   {addressConflict.message}
                 </p>
 
-                {addressConflict.kind === 'stale' && addressConflict.latestAddress && (
-                  <div className="rounded-lg border border-[#DBD0BC] bg-white p-3">
-                    <CheckoutAddressSummaryBlock
-                      heading={`Latest Saved Version (${formatAddressLabel(addressConflict.latestAddress)})`}
-                      shippingAddress={addressConflict.latestAddress.shippingAddress}
-                    />
-                  </div>
-                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {addressConflict.displayedAddress && (
+                    <div
+                      data-testid="checkout-conflict-previous"
+                      className="rounded-lg border border-[#E8BEB7] bg-white p-3"
+                    >
+                      <CheckoutAddressSummaryBlock
+                        heading="Previously Selected Details (Not Confirmed)"
+                        shippingAddress={addressConflict.displayedAddress}
+                      />
+                    </div>
+                  )}
+                  {addressConflict.kind === 'stale' && addressConflict.latestAddress && (
+                    <div
+                      data-testid="checkout-conflict-latest"
+                      className="rounded-lg border border-[#DBD0BC] bg-white p-3"
+                    >
+                      <CheckoutAddressSummaryBlock
+                        heading={`Latest Saved Version (${formatAddressLabel(addressConflict.latestAddress)})`}
+                        shippingAddress={addressConflict.latestAddress.shippingAddress}
+                      />
+                    </div>
+                  )}
+                </div>
 
                 <div className="flex flex-wrap gap-2">
                   {addressConflict.kind === 'stale' && addressConflict.latestAddress && (
@@ -1584,13 +2185,26 @@ function CheckoutSessionView({ onSessionExpired }) {
                       Retry verification
                     </button>
                   )}
-                  {savedAddresses.length > 0 && (
+                  {savedAddresses.length > 0 ? (
                     <button
                       type="button"
                       onClick={handleOpenPicker}
                       className="px-3.5 py-2 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] text-xs font-medium hover:bg-[#FAF4E8] cursor-pointer"
                     >
                       Choose another address
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        previousSelectionRef.current = null;
+                        handleOpenNewAddressForm();
+                        setFormPurpose('new_empty');
+                        setAddressConflict(null);
+                      }}
+                      className="px-3.5 py-2 rounded-lg border border-[#DBD0BC] bg-white text-[#3A332B] text-xs font-medium hover:bg-[#FAF4E8] cursor-pointer"
+                    >
+                      Enter another address
                     </button>
                   )}
                   <button
@@ -1629,6 +2243,7 @@ function CheckoutSessionView({ onSessionExpired }) {
                   selectedSource={selectedSource}
                   selectedAddress={selectedAddress}
                   confirmedOneTimeAddress={confirmedOneTimeAddress}
+                  conflictedAddressId={addressConflict?.kind === 'stale' ? selectedAddress?.id ?? null : null}
                   showAllSaved={showAllSavedAddresses}
                   onToggleShowAll={() => setShowAllSavedAddresses((prev) => !prev)}
                   onSelectSaved={handleSelectSavedAddress}
@@ -1936,6 +2551,30 @@ function CheckoutSessionView({ onSessionExpired }) {
               })}
             </div>
 
+            {isBasketUnconfirmed && (
+              <div
+                role="alert"
+                data-testid="checkout-basket-unconfirmed"
+                className="mb-5 p-3 rounded-lg bg-[#FDF5E6] border border-[#E8D2A6] text-[#6B4A00] text-xs flex flex-wrap items-center justify-between gap-2"
+              >
+                <span>
+                  {cartError
+                    ? `Basket could not be refreshed (${cartError}). Displayed items are unconfirmed.`
+                    : 'Refreshing basket totals...'}
+                </span>
+                {cartError && !isSessionExpired && (
+                  <button
+                    type="button"
+                    disabled={isCartLoading}
+                    onClick={() => void fetchCart()}
+                    className="px-2.5 py-1 rounded-md border border-[#5C5140] bg-white text-[#3A332B] font-medium hover:bg-[#FAF4E8] cursor-pointer disabled:opacity-60"
+                  >
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
             {quoteSummary.hasUnavailableItems && (
               <div className="mb-5 p-3 rounded-lg bg-[#FDF5F3] border border-[#9A3424]/30 text-[#9A3424] text-xs">
                 Some items in your basket are unavailable. Please update or remove them before
@@ -1968,7 +2607,7 @@ function CheckoutSessionView({ onSessionExpired }) {
             </div>
 
             {/* Always remind shopper which destination will be used before Pay */}
-            {!activeOrder && effectiveDelivery.ready && (
+            {effectiveDelivery.ready && !addressConflict && (
               <div className="mb-4 rounded-lg border border-[#E8E1D3] bg-[#FAF4E8]/60 px-3 py-2.5 text-xs text-[#5C5140] [overflow-wrap:anywhere]">
                 <span className="font-semibold text-[#3A332B]">Delivering to:</span>{' '}
                 {effectiveDelivery.sanitized.recipientName} —{' '}
@@ -1991,8 +2630,8 @@ function CheckoutSessionView({ onSessionExpired }) {
                 ? 'Checking address...'
                 : isProcessingPayment
                   ? 'Processing...'
-                  : activeOrder
-                    ? 'Resume Active Checkout Above'
+                  : isBasketUnconfirmed
+                    ? 'Confirm Basket to Pay'
                     : quoteSummary.hasUnavailableItems
                       ? 'Resolve Unavailable Items First'
                       : addressConflict

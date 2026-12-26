@@ -8,6 +8,7 @@ import {
   formatVariantLabel,
   priceToPaise,
 } from '../utils/cartHelpers';
+import { getCartDrawerViewState } from '../utils/storefrontState';
 
 export default function CartSidebar() {
   const {
@@ -19,6 +20,7 @@ export default function CartSidebar() {
     cartError,
     isSessionExpired,
     isCartLoading,
+    hasCartLoaded = true,
     fetchCart,
     updateQuantity,
     removeFromCart,
@@ -33,6 +35,13 @@ export default function CartSidebar() {
   const summary = cartSummary || calculateCartTotalsPaise(cart);
   const totalItems = summary.totalItems;
   const hasUnavailableItems = summary.hasUnavailableItems;
+  const drawerView = getCartDrawerViewState({
+    items: cart,
+    isLoading: isCartLoading,
+    hasLoaded: hasCartLoaded,
+    error: cartError,
+    isSessionExpired,
+  });
 
   // Close on Escape key press
   useEffect(() => {
@@ -58,7 +67,7 @@ export default function CartSidebar() {
   }, [isCartOpen]);
 
   const handleCheckout = () => {
-    if (hasUnavailableItems) return;
+    if (hasUnavailableItems || !drawerView.canProceedToCheckout) return;
     setIsCartOpen(false);
     const token = localStorage.getItem('token');
     if (!token) {
@@ -66,6 +75,11 @@ export default function CartSidebar() {
     } else {
       navigate('/checkout');
     }
+  };
+
+  const handleRetryCart = () => {
+    if (isCartLoading || !fetchCart) return;
+    void fetchCart();
   };
 
   const handleExplore = () => {
@@ -98,9 +112,11 @@ export default function CartSidebar() {
             <h2 className="text-[22px] font-serif font-bold text-[#3A332B] tracking-tight">
               Your Basket
             </h2>
-            <span className="bg-[#5C5140]/10 text-[#5C5140] text-[13px] font-semibold px-2.5 py-0.5 rounded-full">
-              {totalItems} {totalItems === 1 ? 'item' : 'items'}
-            </span>
+            {(drawerView.showItems || drawerView.showEmpty) && (
+              <span className="bg-[#5C5140]/10 text-[#5C5140] text-[13px] font-semibold px-2.5 py-0.5 rounded-full">
+                {totalItems} {totalItems === 1 ? 'item' : 'items'}
+              </span>
+            )}
           </div>
 
           <button
@@ -117,13 +133,14 @@ export default function CartSidebar() {
 
         {/* Drawer Body */}
         <div className="flex-1 overflow-y-auto px-6 py-4 flex flex-col gap-4">
-          {cartError && (
+          {drawerView.showErrorBanner && (
             <div
               role="alert"
+              data-testid="cart-error-banner"
               className="rounded-lg border border-[#E8BEB7] bg-[#FCECE9] px-3.5 py-2.5 text-[13px] text-[#9A3424] flex items-center justify-between gap-3"
             >
               <span className="leading-snug">{cartError}</span>
-              {isSessionExpired ? (
+              {drawerView.recoveryAction === 'sign_in' ? (
                 <Link
                   to={signInHref}
                   onClick={closeCart}
@@ -135,7 +152,7 @@ export default function CartSidebar() {
                 <button
                   type="button"
                   disabled={isCartLoading}
-                  onClick={() => fetchCart && fetchCart()}
+                  onClick={handleRetryCart}
                   className="shrink-0 rounded-md border border-[#9A3424]/40 bg-white px-2.5 py-1 text-[12px] font-medium text-[#9A3424] hover:bg-[#FAF4E8] disabled:opacity-60 cursor-pointer"
                 >
                   {isCartLoading ? 'Retrying...' : 'Retry'}
@@ -144,8 +161,34 @@ export default function CartSidebar() {
             </div>
           )}
 
-          {cart.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-full text-center py-12">
+          {drawerView.itemsUnconfirmed && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="cart-unconfirmed-notice"
+              className="rounded-lg border border-[#E8D2A6] bg-[#FDF5E6] px-3.5 py-2 text-[12px] text-[#6B4A00]"
+            >
+              {isCartLoading
+                ? 'Refreshing your basket — displayed items are not yet confirmed.'
+                : 'Displayed items are unconfirmed until your basket refreshes successfully.'}
+            </div>
+          )}
+
+          {drawerView.showLoading ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="cart-loading-state"
+              className="flex flex-col items-center justify-center h-full text-center py-12 gap-3"
+            >
+              <div className="w-8 h-8 rounded-full border-2 border-[#DBD0BC] border-t-[#5C5140] animate-spin" />
+              <p className="text-[14px] text-[#5C5140]">Loading your basket...</p>
+            </div>
+          ) : drawerView.showEmpty ? (
+            <div
+              data-testid="cart-empty-state"
+              className="flex flex-col items-center justify-center h-full text-center py-12"
+            >
               <div className="w-16 h-16 rounded-full bg-[#E8E1D3]/50 flex items-center justify-center text-[#5C5140] mb-4">
                 <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="9" cy="21" r="1"></circle>
@@ -166,7 +209,7 @@ export default function CartSidebar() {
                 Shop the Collection →
               </button>
             </div>
-          ) : (
+          ) : drawerView.showItems ? (
             cart.map((item) => {
               const product = item.product || {};
               const productId = item.productId || product.id;
@@ -298,11 +341,11 @@ export default function CartSidebar() {
                 </div>
               );
             })
-          )}
+          ) : null}
         </div>
 
         {/* Drawer Footer */}
-        {cart.length > 0 && (
+        {drawerView.showItems && (
           <div className="p-6 border-t border-[#5C5140]/15 bg-white flex flex-col gap-3">
             <div className="flex justify-between items-center text-[15px]">
               <span className="text-[#5C5140]/80">Subtotal</span>
@@ -322,16 +365,25 @@ export default function CartSidebar() {
 
             <button
               type="button"
+              data-testid="cart-checkout-button"
               onClick={handleCheckout}
-              disabled={hasUnavailableItems}
+              disabled={hasUnavailableItems || !drawerView.canProceedToCheckout}
               className={`w-full mt-2 py-3.5 rounded-[10px] font-medium text-[15px] flex items-center justify-center gap-2 transition-all shadow-md ${
-                hasUnavailableItems
+                hasUnavailableItems || !drawerView.canProceedToCheckout
                   ? 'bg-[#DBD0BC] text-[#5C5140]/60 cursor-not-allowed'
                   : 'bg-[#5F5444] hover:bg-[#3A332B] text-[#FFF9EE] active:scale-[0.98] cursor-pointer'
               }`}
             >
-              <span>Proceed to Checkout</span>
-              <span className="text-lg leading-none">→</span>
+              <span>
+                {isCartLoading
+                  ? 'Refreshing Basket...'
+                  : drawerView.itemsUnconfirmed
+                    ? 'Retry Basket to Continue'
+                    : 'Proceed to Checkout'}
+              </span>
+              {drawerView.canProceedToCheckout && !hasUnavailableItems && (
+                <span className="text-lg leading-none">→</span>
+              )}
             </button>
           </div>
         )}
